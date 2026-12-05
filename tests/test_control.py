@@ -663,6 +663,26 @@ async def test_mark_with_a_key_marks_that_row_wherever_the_cursor_is(monkeypatch
         assert screen.marked == {R[1]}
 
 
+async def test_the_start_screen_s_changes_are_pushed_to_subscribers(monkeypatch, tmp_path):
+    """A watcher mirrors the Start screen (a button box shows its rows and ticks), so a cursor move, a mark and a host
+    change each push a state — from the keyboard as much as the socket — not only the screen opening."""
+    app = _board(monkeypatch, tmp_path, _rows(2))
+    async with app.run_test(size=(70, 30)) as pilot:
+        await pilot.pause(1)
+        screen = _start_screen(app, [_ended(k, ago, f"recent {i}") for i, (k, ago)
+                                     in enumerate(zip(R, (60, 120, 240)), 1)])
+        await pilot.pause(0.3)
+        pushes: list = []
+        monkeypatch.setattr(app.control, "push_state", lambda: pushes.append(1))
+        screen.move_cursor(1)
+        assert len(pushes) == 1, "the cursor moved"
+        screen.toggle_mark()
+        assert len(pushes) == 2, "a row was marked"
+        await pilot.press("h")
+        await pilot.pause(0.1)
+        assert len(pushes) == 3, "the host key, from the keyboard"
+
+
 async def test_start_host_cycles_the_host_the_start_screen_s_digits_start_on(monkeypatch, tmp_path):
     """`start_host` is h on the Start screen: this host, then each other one, then round again — and the state says
     which one it is on, and the profile choices follow it (another host offers only its harnesses)."""

@@ -1164,6 +1164,11 @@ class StartScreen(Screen):
             self.query_one("#start_text", Static).update(self.body())
         except Exception:                               # noqa: BLE001 - closed mid-key
             pass
+        # every change here — cursor, marks, host — is one the control socket's watchers mirror (a button box shows
+        # this screen's rows): say so, as a re-render of the table does, or they keep the screen as it opened
+        control = getattr(self.app, "control", None)
+        if control is not None:
+            control.push_state()
 
     def on_key(self, ev) -> None:
         ev.stop(); ev.prevent_default()                # nothing here is the board's key, not even s or q
