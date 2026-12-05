@@ -1201,12 +1201,13 @@ class StartScreen(Screen):
         self.cursor = min(max(0, len(self.recents) - 1), max(0, self.cursor + delta))
         self.redraw()
 
-    def toggle_mark(self) -> bool:
-        """Mark or unmark the row under the cursor, as Space does. False when there are no recents to mark, so the
-        control socket can say so instead of doing nothing quietly."""
-        if not self.recents:
+    def toggle_mark(self, key: str | None = None) -> bool:
+        """Mark or unmark the row under the cursor, as Space does — or the recent row ``key`` names, wherever the
+        cursor is (a button box's key for that row). False when there is no such row to mark, so the control socket
+        can say so instead of doing nothing quietly."""
+        if not self.recents or (key is not None and key not in {s["key"] for s in self.recents}):
             return False
-        self.marked ^= {self.recents[self.cursor]["key"]}
+        self.marked ^= {key if key is not None else self.recents[self.cursor]["key"]}
         self.redraw()
         return True
 

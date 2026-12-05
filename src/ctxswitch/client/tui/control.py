@@ -419,7 +419,10 @@ class ControlServer:
             top = top_modal(app)
             if not isinstance(top, StartScreen):
                 return {"ok": False, "error": "no start screen open"}
-            return ({"ok": True, "state": board_state(app)} if top.toggle_mark()
+            key = req.get("key")                       # …or the one row a client names
+            if key is not None and not isinstance(key, str):
+                return {"ok": False, "error": "bad request"}
+            return ({"ok": True, "state": board_state(app)} if top.toggle_mark(key)
                     else {"ok": False, "error": "nothing to resume"})
         if cmd == "start_host":                        # h on the Start screen: the host its digits start on
             top = top_modal(app)

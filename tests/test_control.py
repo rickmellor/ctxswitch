@@ -644,6 +644,25 @@ async def test_submit_with_a_key_resumes_that_row_alone_whatever_is_marked(monke
         assert started == [("resume", [R[2]])], "the named row, not the marked one nor the cursor's"
 
 
+async def test_mark_with_a_key_marks_that_row_wherever_the_cursor_is(monkeypatch, tmp_path):
+    """A button box's key for one recent row ticks that row, the cursor left where it is; a second press unticks it,
+    and a key that is not one of the rows marks nothing."""
+    app = _board(monkeypatch, tmp_path, _rows(2))
+    async with app.run_test(size=(70, 30)) as pilot:
+        await pilot.pause(1)
+        screen = _start_screen(app, [_ended(k, ago, f"recent {i}") for i, (k, ago)
+                                     in enumerate(zip(R, (60, 120, 240)), 1)])
+        await pilot.pause(0.3)
+        r = app.control.dispatch({"cmd": "mark", "key": R[2]})
+        assert r["ok"] is True and screen.marked == {R[2]} and screen.cursor == 0
+        assert app.control.dispatch({"cmd": "mark", "key": R[1]})["ok"] is True and screen.marked == {R[1], R[2]}
+        assert app.control.dispatch({"cmd": "mark", "key": R[2]})["ok"] is True and screen.marked == {R[1]}
+        assert app.control.dispatch({"cmd": "mark", "key": "laptop/claude/nope"}) == \
+            {"ok": False, "error": "nothing to resume"}
+        assert app.control.dispatch({"cmd": "mark", "key": 1}) == {"ok": False, "error": "bad request"}
+        assert screen.marked == {R[1]}
+
+
 async def test_start_host_cycles_the_host_the_start_screen_s_digits_start_on(monkeypatch, tmp_path):
     """`start_host` is h on the Start screen: this host, then each other one, then round again — and the state says
     which one it is on, and the profile choices follow it (another host offers only its harnesses)."""
