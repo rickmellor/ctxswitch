@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from rich.text import Text
+from textual.css.query import NoMatches
 from textual import work
 from textual.app import App, ComposeResult
 from rich.cells import cell_len
@@ -1935,7 +1936,10 @@ class CtxApp(App):
             body = None
         row = next((x for x in self.sessions if x["key"] == key), None)
         # a memo body carries its own children_keys, so the card asks the hub for them; a list row's are already here
-        self.render_detail(body or row, kids=None if body else [], syncing=True, from_memory=True)
+        try:
+            self.render_detail(body or row, kids=None if body else [], syncing=True, from_memory=True)
+        except NoMatches:                               # a highlight Textual delivers after the screen went: no card left
+            pass
 
     def render_group(self, ws: str) -> None:
         now = datetime.now(timezone.utc)
