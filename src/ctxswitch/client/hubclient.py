@@ -1,19 +1,25 @@
 """Thin HTTP client for the hub, shared by CLI, TUI and MCP."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
 
+from ctxswitch.client.detailcache import DetailCache
 from ctxswitch.common.config import Config
+
+# How long a session detail body is worth answering from memory instead of the hub (seconds).
+DETAIL_TTL = 15.0
 
 
 class HubClient:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, detail_ttl: float = DETAIL_TTL, clock=time.monotonic):
         self.base = cfg.hub.url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {cfg.hub.token}"} if cfg.hub.token else {}
         self.token = cfg.hub.token
         self._c = httpx.Client(base_url=self.base, headers=self.headers, timeout=10)
+        self.details = DetailCache(ttl=detail_ttl, clock=clock)
 
     def health(self) -> dict[str, Any]:
         return self._c.get("/v1/health").json()
@@ -28,9 +34,20 @@ class HubClient:
         r = self._c.get("/v1/sessions", params=params); r.raise_for_status()
         return r.json()
 
-    def session(self, key: str, turns: int = 50) -> dict[str, Any] | None:
+    def session(self, key: str, turns: int = 50, fresh: bool = False) -> dict[str, Any] | None:
+        """One session's detail. ``fresh`` asks for a real request whatever the memo holds; by default a body fetched
+        inside the TTL answers instead (keyed by ``(key, turns)``). A request that raises leaves the memo as it was and
+        the error reaches the caller; one that answers non-200 caches None, so "no such session" is not asked twice."""
+        if not fresh and self.details.fresh(key, turns):
+            return self.details.get(key, turns)
         r = self._c.get(f"/v1/sessions/{key}", params={"turns": turns})
-        return r.json() if r.status_code == 200 else None
+        body = r.json() if r.status_code == 200 else None
+        self.details.put(key, turns, body)
+        return body
+
+    def cached_session(self, key: str, turns: int = 50) -> dict[str, Any] | None:
+        """The memo's body for ``(key, turns)``, aged or not, and never a request — None when nothing is cached."""
+        return self.details.get(key, turns)
 
     def resolve(self, q: str) -> tuple[str | None, list[dict[str, Any]]]:
         """A full key, or the one session whose key or title contains ``q``; else (None, the candidates). A key cut
