@@ -28,8 +28,9 @@ Every request is `{"cmd": "<name>", ...}`; an optional `"id"` (any JSON value) i
 | `spend` | | `$`: the spend screen. A toggle — while it is the top screen this closes it, anywhere else it opens one |
 | `deck_settings` | | `D`: the Stream Deck's settings screen. A toggle, the same way `spend` is |
 | `deck_set` | any of `top_row` / `brightness` / `animations` | one or more of the deck's settings, validated by the same rules the settings file has (see `docs/deck-settings.md`): `top_row` `"pages"` or `"scroll"`, `brightness` an int 10..100, `animations` a bool. Saves what is valid and replies `{"ok": true, "settings": {…}, "state": {…}}` with the whole set as it now stands; one bad value saves nothing and replies `{"ok": false, "error": "bad setting"}`. Works with or without the screen up, and re-renders it when it is |
-| `submit` | | While a StartScreen is on top, its Enter: resume the rows it has marked — or the row its cursor is on when none are — and dismiss the screen. One with no recents answers `{"ok": false, "error": "nothing to resume"}` and stays up. Otherwise Enter inside the board's text Input, on the text it holds now: the directory prompt after `n`, or what `/`, `m`, `a`, `W` or `i` brought up. Same handler the keyboard's Enter runs, so it starts / sends / filters exactly as typing and pressing Enter does. Needs the Input on top (`modal` `"input"`) or a StartScreen; otherwise `{"ok": false, "error": "no input open"}`. `input_text` and `input_prompt` in `state` say what it would accept |
+| `submit` | | While a StartScreen is on top, its Enter: resume the rows it has marked — or the row its cursor is on when none are — and dismiss the screen. One with no recents answers `{"ok": false, "error": "nothing to resume"}` and stays up. Otherwise Enter inside the board's text Input, on the text it holds now: the directory prompt after `n`, or what `/`, `m`, `a`, `W` or `i` brought up. Same handler the keyboard's Enter runs, so it starts / sends / filters exactly as typing and pressing Enter does. With `key` (a session key from `start.recents`) on a StartScreen it resumes exactly that row, marks or not — `"nothing to resume"` when it is not one of them. Needs the Input on top (`modal` `"input"`) or a StartScreen; otherwise `{"ok": false, "error": "no input open"}`. `input_text` and `input_prompt` in `state` say what it would accept |
 | `mark` | | While a StartScreen is on top, its Space: mark or unmark the recent row its cursor is on, which `submit` then resumes along with the rest. No recents → `"nothing to resume"`; no StartScreen on top → `"no start screen open"`. This is the one command with no key of the board's behind it: the screen's cursor is only reachable from here |
+| `start_host` | | While a StartScreen is on top, its `h`: the host its numbered choices start on — this host, then each other one ssh reaches, then round again (`start.host`; `options` follow it). No StartScreen → `"no start screen open"` |
 | `exchange` | | `x`: send the selected session elsewhere (opens a Picker, which `pick` / `cancel` then drive). Needs a selected session |
 | `detach` | | `q`: inside tmux detach (everything keeps running); outside it, quit the board |
 
@@ -116,10 +117,11 @@ the reply is sent after the action has run.
   of them, the Spend and Stream Deck settings screens included.
 - `options`: when `modal` is `picker` or `start`, `[{"n": 1, "label": "claude (max)"}, ...]` for the numbered
   choices a `pick` accepts; otherwise `[]`. For `confirm`, `prompt` carries the question text.
-- `start`: when `modal` is `start`, the Start screen's own half of itself — `{"cursor": 0, "marked": 1, "recents":
+- `start`: when `modal` is `start`, the Start screen's own half of itself — `{"cursor": 0, "marked": 1, "host": "laptop", "hosts": ["laptop", "gpu-host"], "recents":
   [{"key": "laptop/claude/abc", "title": "Streamdeck button box", "marked": true}, ...]}`: where its cursor is
   (a 0-based index into `recents`), how many rows it has marked, and its recent rows in screen order (at most 20),
-  each with its `fmt.display_title` and whether it is marked. That is all `move` / `mark` / `submit` act on, so a
+  each with its `fmt.display_title` and whether it is marked. `host` is the host its numbered choices start on
+  (`start_host` cycles it; null when the board has no host list), `hosts` every one it can cycle onto. That is all `move` / `mark` / `submit` act on, so a
   client can drive and show the screen without one. Null with any other modal.
 - `panels`: the two panels a key shows and hides — `gpu` is `g`'s CPU/GPU panel (`action_metrics`), `pool` is `P`'s
   local-pool panel (`action_pool_panel`). Both bool, and they follow the key: a client that lights a key while its

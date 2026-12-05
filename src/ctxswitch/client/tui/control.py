@@ -130,6 +130,7 @@ def start_of(app: "CtxApp") -> dict | None:
         return None
     marked = set(top.marked)
     return {"cursor": top.cursor, "marked": len(marked),
+            "host": top.hosts[top.host_i] if top.hosts else None, "hosts": list(top.hosts),
             "recents": [{"key": str(s.get("key") or ""), "title": fmt.display_title(s),
                          "marked": s.get("key") in marked} for s in list(top.recents)[:START_RECENTS]]}
 
@@ -407,7 +408,10 @@ class ControlServer:
         if cmd == "submit":
             top = top_modal(app)
             if isinstance(top, StartScreen):           # Enter on the Start screen: resume what it has marked
-                return ({"ok": True, "state": board_state(app)} if top.accept()
+                key = req.get("key")                   # …or exactly the one row a client names
+                if key is not None and not isinstance(key, str):
+                    return {"ok": False, "error": "bad request"}
+                return ({"ok": True, "state": board_state(app)} if top.accept(key)
                         else {"ok": False, "error": "nothing to resume"})
             return ({"ok": True, "state": board_state(app)} if submit_input(app)   # Enter inside the board's Input
                     else {"ok": False, "error": "no input open"})
@@ -417,6 +421,13 @@ class ControlServer:
                 return {"ok": False, "error": "no start screen open"}
             return ({"ok": True, "state": board_state(app)} if top.toggle_mark()
                     else {"ok": False, "error": "nothing to resume"})
+        if cmd == "start_host":                        # h on the Start screen: the host its digits start on
+            top = top_modal(app)
+            if not isinstance(top, StartScreen):
+                return {"ok": False, "error": "no start screen open"}
+            top.next_host()
+            top.redraw()
+            return {"ok": True, "state": board_state(app)}
         if cmd == "cancel":
             if modal_of(app) == "input":               # Esc out of the box: what the Esc binding itself does
                 app.action_clear_filter()

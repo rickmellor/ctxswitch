@@ -614,12 +614,53 @@ async def test_a_start_screen_with_nothing_to_resume_says_so(monkeypatch, tmp_pa
         await pilot.pause(1)
         screen = _start_screen(app, [])
         await pilot.pause(0.3)
-        assert board_state(app)["start"] == {"cursor": 0, "marked": 0, "recents": []}
+        assert board_state(app)["start"] == {"cursor": 0, "marked": 0, "host": None, "hosts": [], "recents": []}
         for cmd in ("submit", "mark"):
             assert app.control.dispatch({"cmd": cmd}) == {"ok": False, "error": "nothing to resume"}, cmd
         assert started == [] and isinstance(app.screen, tui.StartScreen)
         assert app.control.dispatch({"cmd": "move", "delta": 1}) == {"ok": False, "error": "no such slot"}, \
             "and there was no row for the cursor to move onto"
+
+
+async def test_submit_with_a_key_resumes_that_row_alone_whatever_is_marked(monkeypatch, tmp_path):
+    """A button box pressing one session's key means that session: `submit` with `key` resumes exactly it, past the
+    marks (the last quit's offer marks rows on its own) and wherever the cursor is. A key that is not one of the
+    rows resumes nothing and leaves the screen up."""
+    started: list = []
+    app = _board(monkeypatch, tmp_path, _rows(2))
+    monkeypatch.setattr(tui.CtxApp, "_started", lambda self, r: started.append(r))
+    async with app.run_test(size=(70, 30)) as pilot:
+        await pilot.pause(1)
+        screen = _start_screen(app, [_ended(k, ago, f"recent {i}") for i, (k, ago)
+                                     in enumerate(zip(R, (60, 120, 240)), 1)])
+        await pilot.pause(0.3)
+        assert app.control.dispatch({"cmd": "mark"})["ok"] is True and screen.marked == {R[0]}
+        assert app.control.dispatch({"cmd": "submit", "key": "laptop/claude/nope"}) == \
+            {"ok": False, "error": "nothing to resume"}
+        assert app.control.dispatch({"cmd": "submit", "key": 3}) == {"ok": False, "error": "bad request"}
+        assert started == [] and isinstance(app.screen, tui.StartScreen)
+        assert app.control.dispatch({"cmd": "submit", "key": R[2]})["ok"] is True
+        await pilot.pause(0.3)
+        assert started == [("resume", [R[2]])], "the named row, not the marked one nor the cursor's"
+
+
+async def test_start_host_cycles_the_host_the_start_screen_s_digits_start_on(monkeypatch, tmp_path):
+    """`start_host` is h on the Start screen: this host, then each other one, then round again — and the state says
+    which one it is on, and the profile choices follow it (another host offers only its harnesses)."""
+    app = _board(monkeypatch, tmp_path, _rows(2))
+    async with app.run_test(size=(70, 30)) as pilot:
+        await pilot.pause(1)
+        assert app.control.dispatch({"cmd": "start_host"}) == {"ok": False, "error": "no start screen open"}
+        screen = tui.StartScreen(OPTS, [], {}, NOW, hosts=["laptop", "gpu-host"])
+        app.push_screen(screen, app._started)
+        await pilot.pause(0.3)
+        st = board_state(app)
+        assert (st["start"]["host"], st["start"]["hosts"]) == ("laptop", ["laptop", "gpu-host"])
+        assert [o["label"] for o in st["options"]] == [o[0] for o in OPTS]
+        r = app.control.dispatch({"cmd": "start_host"})
+        assert r["ok"] is True and r["state"]["start"]["host"] == "gpu-host" and screen.host == "gpu-host"
+        assert [o["label"] for o in r["state"]["options"]] == [o[0] for o in tui.REMOTE_START_OPTIONS]
+        assert app.control.dispatch({"cmd": "start_host"})["state"]["start"]["host"] == "laptop", "round again"
 
 
 async def test_mark_without_a_start_screen_says_there_is_none(monkeypatch, tmp_path):

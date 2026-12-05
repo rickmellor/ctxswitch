@@ -1180,14 +1180,20 @@ class StartScreen(Screen):
         elif ev.key in ("escape", "q", "s"):
             self.refuse()                           # Esc on an offer you didn't mark is a no to it, once
             return
-        elif ev.key == "h" and len(self.hosts) > 1:
-            self.host_i = (self.host_i + 1) % len(self.hosts)            # this host, then each one ssh reaches
+        elif ev.key == "h":
+            self.next_host()
         elif ev.key.isdigit():
             self.choose(int(ev.key))
             return
         else:
             return
         self.redraw()
+
+    def next_host(self) -> None:
+        """h: the host a digit starts on — this host, then each one ssh reaches, then round again. Nothing to cycle
+        with one host. It redraws itself when the key reaches it from elsewhere (the control socket)."""
+        if len(self.hosts) > 1:
+            self.host_i = (self.host_i + 1) % len(self.hosts)
 
     def move_cursor(self, delta: int) -> None:
         """The cursor ``delta`` rows up or down, clamped at both ends of the list, which is what ▲▼ (or k/j) do a row
@@ -1204,12 +1210,16 @@ class StartScreen(Screen):
         self.redraw()
         return True
 
-    def accept(self) -> bool:
+    def accept(self, key: str | None = None) -> bool:
         """Enter: resume what's marked, or the row under the cursor when none are. False, and nothing dismissed, when
         there is nothing to resume — the keyboard's own key still closes the screen on that (see `on_key`); the
-        control socket takes it as a no rather than a dismissal."""
-        keys = [s["key"] for s in self.recents if s["key"] in self.marked] or \
-               ([self.recents[self.cursor]["key"]] if self.recents else [])
+        control socket takes it as a no rather than a dismissal. ``key``: that one recent row alone, marks or not —
+        a button box pressing one session's key means that session (False when it is not one of the rows)."""
+        if key is not None:
+            keys = [s["key"] for s in self.recents if s["key"] == key][:1]
+        else:
+            keys = [s["key"] for s in self.recents if s["key"] in self.marked] or \
+                   ([self.recents[self.cursor]["key"]] if self.recents else [])
         if not keys:
             return False
         if any(k in self.quit_keys for k in keys):        # Enter took the offer: it is said once
