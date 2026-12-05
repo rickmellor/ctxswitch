@@ -107,6 +107,11 @@ SUMMARY_TIP = ("The host filter (h), how many sessions are live, and how many ar
                " your move. A pool job it launched is nested under it (↳), with its local cost estimate.")
 
 
+DETAIL_TURNS = 8                                       # exchanges the card's LAST EXCHANGE / EARLIER reads
+SYNCING = "syncing…"                                    # the card's first line while its hub fetch is out
+UNREACHABLE = "hub unreachable — showing what was last fetched"
+NO_DETAIL = "— no detail yet"
+
 MISPLACE_STYLE = "bold yellow"                         # the ↯ on a row, and the detail's MISPLACED? heading
 MISPLACE_HELP = ("a prompt here may be in the wrong session: the detail says where it looks like it belongs "
                  "(t moves it, o keeps it)")
@@ -1616,6 +1621,7 @@ class CtxApp(App):
             t.move_cursor(row=t.get_row_index(key))
         except Exception:                               # noqa: BLE001 - filtered out of the table: still selected
             pass
+        self._show_from_memory(key)                     # the card moves with the highlight: memory first, then the hub
         self.load_detail()                              # now, not on the next refresh: the highlight handler sees no change
         return True
 
@@ -1863,6 +1869,7 @@ class CtxApp(App):
     def on_data_table_row_highlighted(self, ev: DataTable.RowHighlighted) -> None:
         if ev.row_key is not None and ev.row_key.value != self.selected:
             self.selected = ev.row_key.value
+            self._show_from_memory(ev.row_key.value)    # the card answers from memory before the hub is asked
             self.load_detail()
 
     @work(exclusive=True, group="detail", thread=True)
@@ -1877,15 +1884,58 @@ class CtxApp(App):
         if key.startswith("ws:"):
             self.call_from_thread(self.render_group, key[3:]); return
         try:
-            s = self.client.session(key, turns=8)
-            kids = self._kids(s) if s else []           # the pool jobs it launched (a hub with no links: [])
-        except Exception:                               # noqa: BLE001
+            s = self._ask(key, DETAIL_TURNS)               # the card's first paint was memory's: the hub now, fresh
+            kids = self._kids(s) if s else []              # the pool jobs it launched (a hub with no links: [])
+        except Exception:                                 # noqa: BLE001 - the hub did not answer: memory stays up
+            self.call_from_thread(self._note_sync, key, UNREACHABLE); return
+        if not s:                                          # the hub knows no session by this key any more
+            self.call_from_thread(self._note_sync, key, NO_DETAIL); return
+        try:
+            self.call_from_thread(self.render_detail, s, kids)
+        except Exception:                                 # noqa: BLE001 - the board closed while the thread was out
+            pass
+
+    def _ask(self, key: str, turns: int) -> dict | None:
+        """One session's detail, asked fresh of the hub whatever the memo holds. ``fresh`` keeps a caller from seeing
+        a body the memo fetched moments ago; a client that doesn't know the keyword still answers (it fetches fresh by
+        its own nature), which keeps a test double's ``session(key, turns)`` working."""
+        try:
+            return self.client.session(key, turns=turns, fresh=True)
+        except TypeError as e:                            # noqa: PERF203 - only when the client lacks `fresh`
+            if "fresh" not in str(e):
+                raise
+            return self.client.session(key, turns=turns)
+
+    def _note_sync(self, key: str, why: str | None = None) -> None:
+        """The card's first line once the hub has had its say. A body that arrived rebuilds the card without it
+        (``render_detail``); one that didn't keeps what memory holds and says why under this line — ``None`` while the
+        fetch is out (``syncing…``), ``UNREACHABLE`` when the hub raised, ``NO_DETAIL`` when it has no body for it."""
+        if key != self.selected:                        # a reply for a row you've moved off says nothing about it
             return
-        if s:
-            try:
-                self.call_from_thread(self.render_detail, s, kids)
-            except Exception:                               # noqa: BLE001 - the board closed while the thread was out
-                pass
+        w = self.query_one("#detail_text", Static)
+        shown = w.render()                              # the card as painted: its lines, styling dropped
+        shown = shown if isinstance(shown, Text) else Text(str(shown))
+        plain = shown.plain.split("\n")                 # the syncing line of the paint this replaces comes off
+        if len(plain) > 1 and plain[1].startswith(SYNCING):
+            plain.pop(1)
+        t = Text()
+        t.append(f"{SYNCING if why is None else why}\n", style="dim")
+        t.append("\n".join(plain) + "\n" if plain else "")
+        w.update(t)
+
+    def _show_from_memory(self, key: str) -> None:
+        """The card for a row just selected, before the hub is asked: its last fetched body (the client's memo), else
+        the list row's own header. Either way the new session is up at once, marked as syncing until the hub answers."""
+        body = None
+        try:
+            body = self.client.cached_session(key, DETAIL_TURNS)
+        except Exception:                               # noqa: BLE001 - a memo is a convenience, never an obstacle
+            body = None
+        if not isinstance(body, dict) or body.get("key") != key:
+            body = None
+        row = next((x for x in self.sessions if x["key"] == key), None)
+        # a memo body carries its own children_keys, so the card asks the hub for them; a list row's are already here
+        self.render_detail(body or row, kids=None if body else [], syncing=True, from_memory=True)
 
     def render_group(self, ws: str) -> None:
         now = datetime.now(timezone.utc)
@@ -1908,14 +1958,17 @@ class CtxApp(App):
         out = []
         for k in s.get("children_keys") or []:
             try:
-                c = self.client.session(k, turns=0)
+                c = self._ask(k, 0)
             except Exception:                           # noqa: BLE001 - the detail pane must still show the session
                 c = None
             if c:
                 out.append(c)
         return sorted(out, key=lambda c: c.get("started_at") or "")
 
-    def render_detail(self, s: dict | None = None, kids: list[dict] | None = None) -> None:
+    def render_detail(self, s: dict | None = None, kids: list[dict] | None = None, syncing: bool = False,
+                      from_memory: bool = False) -> None:
+        """The card for ``s`` — a detail body, or the list row for an instant first paint (``from_memory``, which
+        leaves what the pane holds for the body the hub is on its way with). ``syncing`` marks that first line."""
         w = self.query_one("#detail_text", Static)
         if s is None:
             if not self.selected:
@@ -1923,15 +1976,32 @@ class CtxApp(App):
             self.load_detail(); return
         if s.get("key") != self.selected:               # a slow load for a row you've moved off
             return
-        self.detail = s
-        row = self._selected_session() or {}
-        if misplaced_mark(s) != misplaced_mark(row):    # its rows resolved (or appeared) since the list refreshed:
-            self.render_table()                         # the row's ↯ has to catch up with what the card says
+        if from_memory:                                 # the instant paint: memory's card, not the hub's
+            self.detail = s
+            row = self._selected_session() or {}
+            if misplaced_mark(s) != misplaced_mark(row):    # its rows resolved (or appeared) since the list refreshed:
+                self.render_table()                         # the row's ↯ has to catch up with what the card says
+        t = self._header(s, kids, syncing)
+        t += self._detail_body(s, kids)
+        w.update(t)
+
+    def _header(self, s: dict, kids: list[dict] | None = None, syncing: bool = False) -> Text:
+        """The card's first lines: the session's title, then — while the hub's body for it is out — the line that says
+        what is below is memory's."""
+        t = Text()
+        t.append(f"{fmt.state_glyph(s)} {fmt.display_title(s) or '-'}\n", style="bold")
+        if syncing:
+            t.append(f"{SYNCING}\n", style="dim")
+        return t
+
+    def _detail_body(self, s: dict, kids: list[dict] | None = None) -> Text:
+        """Everything the card shows below its title: what's going on, what it waits on, what it costs, where it is,
+        the last exchange, then the rest. A list row carries none of the detail-only fields, so the sections that need
+        them simply say nothing."""
         now = datetime.now(timezone.utc)
         st = fmt.session_state(s)
         t = Text()
-        t.append(f"{fmt.state_glyph(s)} {fmt.display_title(s) or '-'}\n", style="bold")
-        turns = s.get("turns", [])
+        turns = s.get("turns") or []
         # the card reads top-down by what you need on coming back: what's going on, what it waits on, what it costs,
         # where it is, the last exchange, then everything else
         if s.get("recap"):
@@ -1941,12 +2011,12 @@ class CtxApp(App):
             for line in (s.get("reentry") or "").splitlines():
                 t.append(f"› {line}\n")
             t.append("\n")
-        opens = [x for x in s.get("asks", []) if not x["answered"]]
+        opens = [x for x in s.get("asks") or [] if not x.get("answered")]
         if opens:
             t.append("WAITING ON YOU\n", style="bold yellow")
             for x in opens:
-                t.append(f"◐ {fmt.age(x.get('asked_at'), now)} [{x['kind']}] ", style="yellow")
-                t.append(x['text'] + "\n")
+                t.append(f"◐ {fmt.age(x.get('asked_at'), now)} [{x.get('kind', '?')}] ", style="yellow")
+                t.append(fmt.one_line(x.get("text"), 300) + "\n")
             ask, why = fmt.reply_target(s)
             t.append("  a = answer it here\n" if ask else f"  {why}\n", style="dim")
             t.append("\n")
@@ -1962,7 +2032,6 @@ class CtxApp(App):
                 where = ("t move it there" if mis_target_key(r, self.sessions) else
                          "t start a new session with it")
                 t.append(f"   {where} · o keep it here · d drop it\n\n", style="dim")
-        kids = kids if kids is not None else self._kids(s)   # load_detail fetched them with the session
         line = fmt.spend_line(s, kids or None)
         if line or kids:
             t.append("SPEND\n", style="bold")
@@ -1991,8 +2060,8 @@ class CtxApp(App):
             t.append(f"{'▶' if s['key'] == self.visible_key else tmux.REACH_GLYPH[reach]} {help_}\n", style=REACH_STYLE.get(reach, "dim"))
         t.append(f"{fmt.short_key(s)} {fmt.repo_label(s)}\n", style="dim")
         t.append(f"{s.get('cwd') or '-'}\n", style="dim")
-        model = (s['meta'].get('model') or '').rsplit('/', 1)[-1]
-        t.append(f"{model} {s['meta'].get('permission_mode') or ''}\n", style="dim")
+        model = ((s.get('meta') or {}).get('model') or '').rsplit('/', 1)[-1]
+        t.append(f"{model} {(s.get('meta') or {}).get('permission_mode') or ''}\n", style="dim")
         pline = fmt.pool_line(s, self.host_pools, now)
         if pline:
             t.append(pline + "\n", style="bold yellow" if fmt.pool_stale(s, self.host_pools) else "dim")
@@ -2094,7 +2163,7 @@ class CtxApp(App):
                 t.append(f"{fmt.one_line(tr.get('user_text'), 120)}\n")
                 if tr.get("assistant_text"):
                     t.append(f"  ↳ {fmt.one_line(tr.get('assistant_text'), 120)}\n", style="dim")
-        w.update(t)
+        return t
 
     # -- actions --------------------------------------------------------------------------------------------------
     def action_cycle_host(self) -> None:
