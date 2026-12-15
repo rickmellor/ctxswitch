@@ -206,7 +206,7 @@ def test_a_sample_lists_nvidia_first_then_amd_and_numbers_them_like_btop(tmp_pat
     proc, sys = cpu_tree(tmp_path, hwmon={"k10temp": {"temp1_input": 45750}})
     card(tmp_path, 0)
     s = M.Sampler(proc, sys, run=_run()).sample("gpu-box")   # one sample: pct 0 by the rule above
-    assert s["host_id"] == "gpu-box" and set(s) == {"host_id", "at", "cpu", "mem", "gpus"}
+    assert s["host_id"] == "gpu-box" and set(s) == {"host_id", "at", "cpu", "mem", "gpus", "net"}
     assert [g["index"] for g in s["gpus"]] == [0, 1, 2]
     assert [g["vendor"] for g in s["gpus"]] == ["nvidia", "nvidia", "amd"]
     assert s["cpu"]["temp_c"] == 45.75 and s["cpu"]["pct"] == 0.0
@@ -777,13 +777,13 @@ def test_a_host_with_no_seats_sends_no_llm_key_at_all(tmp_path):
     proc, sys = cpu_tree(tmp_path)
     card(tmp_path, 0)
     s = M.Sampler(proc, sys, run=_run())
-    assert set(s.sample("gpu-box")) == {"host_id", "at", "cpu", "mem", "gpus"}
+    assert set(s.sample("gpu-box")) == {"host_id", "at", "cpu", "mem", "gpus", "net"}
     assert M.LlmSampler({}).sample() is None                   # an empty table says nothing, so the key stays out
     clk = _Clock()
     s.llm = _sampler({"worker1": "http://127.0.0.1:8002/metrics"}, clk,
                      {"http://127.0.0.1:8002/metrics": [vtext()]})
     d = s.sample("gpu-box")
-    assert set(d) == {"host_id", "at", "cpu", "mem", "gpus", "llm"}
+    assert set(d) == {"host_id", "at", "cpu", "mem", "gpus", "net", "llm"}
     assert set(d["llm"]) == {"window_s", "duty_window_s", "seats", "total"}
 
 
@@ -818,5 +818,74 @@ def test_a_sample_carries_the_calls_only_when_the_indexer_has_some(tmp_path):
     s = M.Sampler(proc, sys, run=_run(), calls=lambda: list(done))
     assert s.sample("gpu-box")["calls"] == done                        # the same records, unchanged
     assert set(M.Sampler(proc, sys, run=_run(), calls=lambda: []).sample("gpu-box")) == \
-        {"host_id", "at", "cpu", "mem", "gpus"}                        # nothing completed: no key, not an empty list
+        {"host_id", "at", "cpu", "mem", "gpus", "net"}                 # nothing completed: no key, not an empty list
     assert "calls" not in M.Sampler(proc, sys, run=_run()).sample("gpu-box")   # no indexer at all, as before
+
+
+# -- the aggregate network rate -------------------------------------------------------------------------------------
+
+def net_tree(tmp_path, rows, devices=()):
+    """A fake /proc and /sys with a /proc/net/dev of (name, rx_bytes, tx_bytes) lines, and ``devices`` = the
+    interfaces that have a /sys/class/net/<name>/device entry, i.e. real NICs rather than container plumbing."""
+    proc, sys = tmp_path / "proc", tmp_path / "sys"
+    body = "Inter-|   Receive                                                |  Transmit\n" \
+           " face |bytes    packets errs drop fifo frame compressed multicast|" \
+           "bytes    packets errs drop fifo colls carrier compressed\n"
+    body += "".join(f"{n}:{_cells(rx, tx)}\n" for n, rx, tx in rows)
+    w(proc, "net/dev", body)
+    for n in devices:
+        w(sys, f"class/net/{n}/device", "")
+    return proc, sys
+
+
+def _cells(rx, tx):
+    """The 16 columns /proc/net/dev puts after "iface:": rx (bytes, packets, errs, drop, fifo, frame, compressed,
+    multicast) then tx (bytes, packets, errs, drop, fifo, colls, carrier, compressed)."""
+    return " %5d %4d 0 0 0 0 0 0  %5d %4d 0 0 0 0 0 0" % (rx, rx // 1000, tx, tx // 1000)
+
+
+def test_the_first_sample_says_nothing_and_the_second_is_the_bytes_over_the_interval(tmp_path):
+    """eth0 is the machine's NIC (it has a device/); docker0 has none and is the containers' plumbing, so its
+    9999 bytes are not this host's traffic."""
+    proc, sys = net_tree(tmp_path, [("eth0", 1_000_000, 2_000_000), ("docker0", 7, 11)], devices=["eth0"])
+    dev, clk = proc / "net" / "dev", _Clock()
+    s = M.NetSampler(proc, sys, clk)
+    assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0"]}   # no interval yet
+    dev.write_text(dev.read_text().replace(_cells(1_000_000, 2_000_000), _cells(1_001_000, 2_000_500))
+                   .replace(_cells(7, 11), _cells(10_006, 10_011)))    # docker0 moved 10x as much; it is not counted
+    clk.t = 2.0
+    assert s.sample() == {"rx_bps": 500.0, "tx_bps": 250.0, "ifaces": ["eth0"]}   # 1000 B and 500 B over 2 s
+
+
+def test_a_counter_that_went_down_and_an_interface_set_that_changed_both_say_nothing(tmp_path):
+    proc, sys = net_tree(tmp_path, [("eth0", 1_000_000, 2_000_000)], devices=["eth0"])
+    dev, clk = proc / "net" / "dev", _Clock()
+    s = M.NetSampler(proc, sys, clk)
+    assert s.sample()["ifaces"] == ["eth0"]
+    clk.t = 2.0
+    dev.write_text(dev.read_text().replace(_cells(1_000_000, 2_000_000), _cells(500_000, 2_000_000)))
+    assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0"]}   # reset: no interval at all
+    assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0"]}   # ... and none of the same instant
+    clk.t = 4.0                                             # a second interface appeared: the two sums differ
+    dev.write_text(dev.read_text().replace(_cells(500_000, 2_000_000), _cells(501_000, 2_000_500))
+                   + "wlan0:" + _cells(3_000_000, 4_000_000) + "\n")
+    assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0", "wlan0"]}
+    clk.t = 6.0                                             # the same pair again, so the rate is back
+    dev.write_text(dev.read_text().replace(_cells(501_000, 2_001_500), _cells(502_000, 2_002_500))
+                   .replace(_cells(3_000_000, 4_000_000), _cells(3_001_000, 4_000_500)))
+    assert s.sample() == {"rx_bps": 500.0, "tx_bps": 250.0, "ifaces": ["eth0", "wlan0"]}   # 1000 B / 2 s, wlan0 in it
+
+
+def test_where_no_interface_has_a_device_the_container_names_are_the_only_ones_dropped(tmp_path):
+    """A VM whose /sys/class/net has no device/ anywhere: everything counts except lo and the container plumbing."""
+    proc, sys = net_tree(tmp_path, [("eth0", 1_000, 2_000), ("lo", 9_999, 9_999), ("veth0", 8, 8),
+                                    ("docker0", 8, 8), ("br-0", 8, 8), ("virbr0", 8, 8), ("cni0", 8, 8),
+                                    ("flannel.1", 8, 8)])
+    clk = _Clock()
+    s = M.NetSampler(proc, sys, clk)
+    assert s.sample()["ifaces"] == ["eth0"]
+    dev = proc / "net" / "dev"
+    dev.write_text(dev.read_text().replace(_cells(1_000, 2_000), _cells(2_000, 4_000)))
+    clk.t = 2.0
+    assert s.sample() == {"rx_bps": 500.0, "tx_bps": 1000.0, "ifaces": ["eth0"]}
+    assert M.NetSampler(tmp_path / "no-proc", sys, clk).sample() == {"rx_bps": None, "tx_bps": None, "ifaces": []}

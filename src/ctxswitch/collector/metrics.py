@@ -22,6 +22,15 @@ come from the last ``llm_window_s`` seconds, the duty from the last ``llm_duty_w
 worked this morning and idled all afternoon still says what it's capable of. Entries are dropped one by one as they
 age out of the longer of the two.
 
+A sample also carries ``"net"``: the aggregate bytes per second in and out of this host's own network interfaces, read
+from ``/proc/net/dev`` the same way — those counters are cumulative since boot, so one read says nothing and the rate
+is the delta since the last call over the seconds between the two. Only the interfaces that belong to the machine are
+summed: every one with a ``/sys/class/net/<iface>/device`` entry is a real NIC, and where a VM exposes none of them
+every interface is counted except ``lo`` and the container plumbing (``veth``, ``docker``, ``br-``, ``virbr``, ``cni``,
+``flannel``), which would otherwise count the traffic of every container on the box. The first sample, no interval, an
+interface set that changed since the last call and a counter that went down all say null rather than a number that
+reads as real.
+
 A sample also carries ``"calls"`` when the indexer has agent API replies that finished since the last one (Claude Code
 and Antigravity, read out of their own transcripts): the hub turns those into the board's per-agent rows. Nothing
 else about the sample changes.
@@ -599,6 +608,73 @@ class LlmSampler:
                 "duty": (100.0 * act / obs) if obs else None}
 
 
+# Interfaces a VM with no /sys/class/net/<iface>/device is told to ignore: loopback and the plumbing containers
+# leave behind, whose bytes are the box talking to its own containers rather than traffic it sent anywhere.
+NET_SKIP = ("lo",)
+NET_SKIP_PREFIXES = ("veth", "docker", "br-", "virbr", "cni", "flannel")
+
+
+class NetSampler:
+    """The host's aggregate network rate, the ``net`` object of a metrics sample. /proc/net/dev counts bytes since
+    boot, so like the CPU and the xe cards this can only speak in deltas: one read says nothing, and the first
+    sample is null. Only the machine's own interfaces are summed, and the set is remembered — an interface appearing
+    or disappearing between two calls means the two sums cover different things, so that interval says nothing too,
+    as does one whose counter went down."""
+
+    def __init__(self, proc: str | Path = "/proc", sys: str | Path = "/sys", clock: Callable[[], float] = time.monotonic):
+        self.proc, self.sys, self.clock = Path(proc), Path(sys), clock
+        self._prev: tuple[float, dict[str, tuple[int, int]]] | None = None   # (now, iface -> (rx, tx) bytes)
+
+    def sample(self) -> dict[str, Any]:
+        """Bytes per second in and out since the last call, rounded to 1 decimal. Null for either rate — or no
+        interfaces at all — when there is nothing to say: no previous call, no interval, a changed interface set,
+        a counter that went down, or an unreadable /proc/net/dev."""
+        now, cur = self.clock(), self._counted()
+        prev = self._prev
+        self._prev = (now, cur)
+        if not cur or prev is None or prev[1].keys() != cur.keys():
+            return {"rx_bps": None, "tx_bps": None, "ifaces": sorted(cur)}
+        d_s = now - prev[0]
+        if d_s <= 0:
+            return {"rx_bps": None, "tx_bps": None, "ifaces": sorted(cur)}
+        d = {k: (cur[k][0] - prev[1][k][0], cur[k][1] - prev[1][k][1]) for k in cur}
+        if any(rx < 0 or tx < 0 for rx, tx in d.values()):   # a counter reset (an interface reloaded): no interval
+            return {"rx_bps": None, "tx_bps": None, "ifaces": sorted(cur)}
+        return {"rx_bps": round(sum(rx for rx, _ in d.values()) / d_s, 1),
+                "tx_bps": round(sum(tx for _, tx in d.values()) / d_s, 1), "ifaces": sorted(cur)}
+
+    def _counted(self) -> dict[str, tuple[int, int]]:
+        """{iface: (rx bytes, tx bytes)} for the interfaces that are this machine's, read from /proc/net/dev. {} when
+        it can't be read — a host without /proc says nothing rather than 0 B/s."""
+        counters = _net_dev(self.proc)
+        if not counters:
+            return {}
+        real = {n for n in counters if (self.sys / "class" / "net" / n / "device").is_dir()}
+        return {n: v for n, v in counters.items() if (n in real if real else not _is_plumbing(n))}
+
+
+def _is_plumbing(name: str) -> bool:
+    """Loopback or container plumbing: not traffic this host sent anywhere."""
+    return name in NET_SKIP or name.startswith(NET_SKIP_PREFIXES)
+
+
+def _net_dev(proc: Path) -> dict[str, tuple[int, int]]:
+    """``/proc/net/dev``: {iface: (rx bytes, tx bytes)}, the cumulative counters of the two columns after the
+    interface name. The first two lines are the table's two header rows, and a truncated line (read mid-write) drops
+    out alone rather than losing the file."""
+    out: dict[str, tuple[int, int]] = {}
+    for line in _text(proc / "net" / "dev").splitlines():
+        iface, _, rest = line.partition(":")
+        cells = rest.split()
+        if not iface.strip() or len(cells) < 16:
+            continue
+        try:                                # rx bytes is the 1st number after "iface:", tx bytes the 9th
+            out[iface.strip()] = (int(cells[0]), int(cells[8]))
+        except ValueError:
+            continue
+    return out
+
+
 class Sampler:
     """A whole metrics sample for one host, per the collector→hub contract. Sampling is blocking (sysfs, a subprocess,
     an HTTP scrape) so the collector runs it in a thread; the object itself only remembers its roots. ``llm`` is set
@@ -611,7 +687,7 @@ class Sampler:
     def __init__(self, proc: str | Path = "/proc", sys: str | Path = "/sys", run: Callable[..., Any] = subprocess.run,
                  llm: "LlmSampler | None" = None, calls: Callable[[], list[dict[str, Any]]] | None = None):
         self.cpu, self.sys, self.run, self.llm = CpuSampler(proc, sys), Path(sys), run, llm
-        self.intel = IntelSampler(sys)
+        self.intel, self.net = IntelSampler(sys), NetSampler(proc, sys)
         self.calls = calls
 
     def sample(self, host_id: str) -> dict[str, Any]:
@@ -619,7 +695,7 @@ class Sampler:
         for i, g in enumerate(gpus):         # one numbering across the vendors, btop's order
             g["index"] = i
         d = {"host_id": host_id, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             "cpu": self.cpu.sample(), "mem": mem(self.cpu.proc), "gpus": gpus}
+             "cpu": self.cpu.sample(), "mem": mem(self.cpu.proc), "gpus": gpus, "net": self.net.sample()}
         seats = self.llm.sample() if self.llm is not None else None
         if seats is not None:
             d["llm"] = seats
