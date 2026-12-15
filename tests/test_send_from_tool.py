@@ -30,9 +30,11 @@ def test_hub_keeps_a_tools_name_and_refuses_a_second_sender(tmp_path):
     r = _post(c, "devbox/claude/s2", from_tool="saint watch")
     assert r.status_code == 400 and r.json()["error"] == "from_tool must be 1-40 letters, digits, . _ -"
     assert _post(c, "devbox/claude/s2", from_tool="x" * 41).status_code == 400
-    for extra in ({"from_key": "laptop/claude/s1"}, {"origin": "rick@bridge"}):
+    for extra in ({"from_key": "laptop/claude/s1"}, {"origin": "phone@bridge"}):
         r = _post(c, "devbox/claude/s2", from_tool=TOOL, **extra)
         assert r.status_code == 400 and r.json()["error"] == "a message has one sender: from_key, origin or from_tool", extra
+    r = _post(c, "devbox/claude/s2", from_tool=TOOL, answers="3:plain")
+    assert r.status_code == 400 and r.json()["error"] == "a tool's message answers no question"
     assert len(store.messages("devbox/claude/s2")) == 1                  # every refusal left no row behind
 
 

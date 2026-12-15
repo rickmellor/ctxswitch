@@ -97,6 +97,8 @@ def _tool(body: dict) -> tuple[str | None, JSONResponse | None]:
         return None, JSONResponse({"error": TOOL_ERR}, 400)
     if body.get("from_key") is not None or body.get("origin") is not None:
         return None, JSONResponse({"error": "a message has one sender: from_key, origin or from_tool"}, 400)
+    if body.get("answers") is not None:              # only the operator answers the operator's question
+        return None, JSONResponse({"error": "a tool's message answers no question"}, 400)
     return tool, None
 
 
