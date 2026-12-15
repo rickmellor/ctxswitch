@@ -6,7 +6,8 @@ them. The dock is a different piece of plastic — ten keys in 5×2, a four-zone
 with the CRT protocol rather than StreamDeck's own — and this first piece uses only part of it: the session picker.
 
 The top row of five keys is a window of five consecutive board rows. Each key says the row's number and title, wears
-a status dot, an accent of the row's slot colour, and a white bar when the row is in the main pane. The *dock cursor*
+a status dot and a white bar when the row is in the main pane, and is a solid fill of the row's slot colour — the keys
+are plain solid colours, as the Stream Deck's are, over a canvas that is plain black everywhere else. The *dock cursor*
 is the row the dock is pointing at: its key wears a bright green border for a few seconds after the knob is touched,
 knob 4 moves it one row at a time and the board's highlight with it (`select`, so turning shows each session's status
 on the board), and a press swaps that row into the main pane (`slot`).
@@ -21,8 +22,7 @@ row it points at or, once its glow has gone out, points it at the other row — 
 
 Everything that decides *what a key looks like*, *where the window is* and *what a press sends* lives in
 `DockLayout`, which needs neither Pillow nor a device nor a board — and takes the clock as an argument, so the
-double-press timing is a test. `render` and `DockApp` only carry it out, over the procedural PCB background from
-`pcb.py`.
+double-press timing is a test. `render` and `DockApp` only carry it out, over `plain_canvas`'s one black background.
 
 The device can leave, and WSL drops a USB device once in a while: an unplug is a state to wait in, not one to exit on.
 `N4Pro` owns the hidraw handle — one lock around writes, so a heartbeat can never land inside an image's reports, and
@@ -44,8 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ctxswitch.client.deck import (ACTION_BG, CONFIRM_BG, DOT, END_BG, SLOT_BG, BoardClient, _font, _hex, _request,
-                                   _wrap, blend, sock_path)
-from ctxswitch.client.pcb import BASE, pcb_canvas
+                                   _wrap, sock_path)
 
 KEY_W = 112                          # an N4 Pro key, in pixels
 KEY_H = 112
@@ -71,7 +70,7 @@ VENDOR_BUS = "0003"                           # the USB bus number hidraw report
 VENDOR_DESCRIPTOR = b"\x06\xa0\xff"           # the vendor interface's report descriptor opens with this; the
                                                # keyboard's does not, and that node is silent anyway
 JPEG_QUALITY = 90
-SEED = 20261204                      # the PCB background's seed: the same board every run
+BLACK = "#000000"                    # the canvas, and everything drawn plain over it
 WHITE = "#ffffff"
 
 
@@ -268,7 +267,7 @@ class DockLayout:
             n = r.get("n", self.offset + i + 1)
             faces[dock_slot(i)] = DockFace(lines=(_title(r.get("title")),), number=n,
                                            dot=DOT.get(r.get("state"), DOT["unknown"]),
-                                           accent=SLOT_BG[(n - 1) % len(SLOT_BG)], top_bar=bool(r.get("visible")),
+                                           bg=SLOT_BG[(n - 1) % len(SLOT_BG)], top_bar=bool(r.get("visible")),
                                            cursor=glow and self.row == SESSIONS and n == self.cursor)
         for i, code in enumerate(ACTION_CODES):
             faces[dock_slot(STRIP + i)] = self.action_face(state, code, glow)
@@ -311,6 +310,7 @@ class DockLayout:
                 r = recents[j]
                 faces[dock_slot(i)] = DockFace(lines=(("✓ " if r.get("marked") else "") + _title(r.get("title")),),
                                                dot=DOT["ended"], top_bar=j == cursor,
+                                               bg=SLOT_BG[i % len(SLOT_BG)],
                                                accent=CURSOR if r.get("marked") else None,
                                                cursor=glow and self.row == SESSIONS and j == cursor)
         else:
@@ -322,7 +322,7 @@ class DockLayout:
                     faces[dock_slot(i)] = DockFace()
                     continue
                 faces[dock_slot(i)] = DockFace(lines=tuple(str(options[j].get("label") or "").split(" · ")),
-                                               top_bar=j == self.harness and not ticked, dim=ticked,
+                                               bg=ACTION_BG, top_bar=j == self.harness and not ticked, dim=ticked,
                                                cursor=glow and self.row == SESSIONS and j == self.harness)
         buttons = START_BUTTONS[self.start_step]
         for i in range(ACTIONS):
@@ -562,7 +562,7 @@ def render(face: DockFace, box: tuple[int, int, int, int], canvas) -> bytes:
         raise ValueError(f"box {box} cropped to {img.size[0]}×{img.size[1]} on a {cw}×{ch} canvas, not {w}×{h}")
     d = ImageDraw.Draw(img)
     if face.bg:
-        d.rectangle((0, 0, w - 1, h - 1), fill=_hex(face.bg))     # an action key's own background, over the board
+        d.rectangle((0, 0, w - 1, h - 1), fill=_hex(face.bg))     # the key's own solid colour, over the black canvas
     if face.accent:
         d.rectangle((0, h - 5, w - 1, h - 1), fill=_hex(face.accent))
     if face.top_bar:
@@ -570,13 +570,11 @@ def render(face: DockFace, box: tuple[int, int, int, int], canvas) -> bytes:
     if face.dot:
         d.ellipse((w - 18, 9, w - 8, 19), fill=_hex(face.dot), outline=_hex(WHITE), width=1)
     ink = "#9a9a9a" if face.dim else WHITE
-    for x0, y0, x1, y1 in _text_boxes(face, w, h):            # text over a darkened patch: readable on a lit trace
-        d.rectangle((x0, y0, x1, y1), fill=blend("#000000", BASE, SHADE))
     y0 = _text_y(face, h)
     for line, size, bold in _lines(face, w):
         for wrapped in (_wrap(line, w, size) if size <= 15 else line.split("\n")[:1]):
             d.text((6, y0), wrapped, fill=_hex(ink), font=_font(size, bold=bold),
-                   stroke_width=2, stroke_fill="#000000")     # a shadow, so text reads on a lit trace
+                   stroke_width=2, stroke_fill=BLACK)
             y0 += size + 3
     if face.cursor:
         d.rectangle((1, 1, w - 2, h - 2), outline=_hex(CURSOR), width=5)
@@ -594,20 +592,6 @@ def describe(face: DockFace) -> str:
             + (f" bg={face.bg}" if face.bg else "")
             + (f" dot={face.dot}" if face.dot else "") + (f" accent={face.accent}" if face.accent else "")
             + (" top_bar" if face.top_bar else "") + (" cursor" if face.cursor else "") + (" dim" if face.dim else ""))
-
-
-SHADE = 0.45                    # how far the board is darkened behind text, so it reads on a lit trace
-
-
-def _text_boxes(face: DockFace, w: int, h: int) -> list[tuple[int, int, int, int]]:
-    """The rectangles the face's text falls in: what the renderer darkens before drawing it."""
-    y = _text_y(face, h)
-    boxes = []
-    for line, size, _ in _lines(face, w):
-        width = min(w - 12, _font(size).getlength(line) + 4)
-        boxes.append((4, y - 2, 4 + width, y + size + 2))
-        y += size + 3
-    return boxes
 
 
 def _lines(face: DockFace, w: int) -> list[tuple[str, int, bool]]:
@@ -853,6 +837,14 @@ def inside_canvas(box: tuple[int, int, int, int], canvas) -> bool:
     return x >= 0 and y >= 0 and w > 0 and h > 0 and x + w <= cw and y + h <= ch
 
 
+def plain_canvas(width: int, height: int):
+    """One canvas ``width``×``height`` pixels of plain black: the keys' own solid colours are drawn over it, so the
+    canvas only has to be the size the crop boxes are cropped from."""
+    from PIL import Image
+
+    return Image.new("RGB", (int(width), int(height)), BLACK)
+
+
 # ----------------------------------------------------------------------------------------------------- app
 
 
@@ -865,7 +857,7 @@ class DockApp:
 
     def __init__(self, device=None, board=None, layout: DockLayout | None = None, log=print,
                  heartbeat_s: float = HEARTBEAT_S, open_device=None, poll_s: float = DEVICE_POLL_S,
-                 clock=time.monotonic, no_device: bool = False, seed: int = SEED):
+                 clock=time.monotonic, no_device: bool = False):
         self.device = device
         self.board = board
         self.layout = layout or DockLayout()
@@ -875,7 +867,6 @@ class DockApp:
         self.poll_s = poll_s
         self.clock = clock
         self.no_device = no_device
-        self.seed = seed
         self.state: dict | None = None
         self.faces: dict[int, DockFace] = {}
         self.canvas = None
@@ -913,7 +904,7 @@ class DockApp:
     def _ensure_canvas(self):
         if self.canvas is None and not self.no_device:
             w, h = canvas_size()
-            self.canvas = pcb_canvas(w, h, seed=self.seed)
+            self.canvas = plain_canvas(w, h)
         return self.canvas
 
     def _close_device(self) -> None:

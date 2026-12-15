@@ -15,7 +15,6 @@ import pytest
 from ctxswitch.client import dock
 from ctxswitch.client.deck import DOT, SLOT_BG, _hex
 from ctxswitch.client.dock import DockApp, DockFace, DockLayout, InputEvent, N4Pro, find_device, parse_report, render
-from ctxswitch.client.pcb import pcb_canvas
 
 pytestmark = pytest.mark.timeout(10)
 
@@ -221,7 +220,7 @@ def test_the_canvas_is_the_key_block_centred_under_the_wider_strip():
 def test_a_box_off_the_canvas_is_refused_rather_than_cropped_short():
     """The guard's own behaviour: an oversized box says which box and which canvas, instead of drawing a face on a
     smaller image than the layout asked for."""
-    canvas = pcb_canvas(*dock.canvas_size(), seed=1)
+    canvas = dock.plain_canvas(*dock.canvas_size())
     w, h = canvas.size
     over = [(w - 20, 0, 112, 112), (0, h - 20, 112, 112), (-20, 0, 112, 112), (0, -20, 112, 112)]
     for box in over:
@@ -348,8 +347,8 @@ def blank(face: DockFace) -> bool:
     return face == DockFace()
 
 
-def test_a_key_shows_its_number_title_dot_and_slot_accent():
-    """Each top-row key wears its row's number, title, status dot and slot-coloured accent, and the row in the main
+def test_a_key_shows_its_number_title_dot_and_slot_colour():
+    """Each top-row key wears its row's number, title, status dot and a solid fill of its slot colour, and the row in the main
     pane wears the white bar — on the slot that key goes to, not on a 0..9 index. The keys past the last row are
     planned too, as blank faces: a key the plan leaves out would stay on the plastic from the last paint."""
     state = board_state(rows=[row(1, visible=True), row(2, state="waiting"), row(3)])
@@ -361,7 +360,7 @@ def test_a_key_shows_its_number_title_dot_and_slot_accent():
         face = faces[slots[i]]
         assert face.number == r["n"] and face.lines == (f"session {r['n']}",)
         assert face.dot == DOT[r["state"]]
-        assert face.accent == SLOT_BG[(r["n"] - 1) % len(SLOT_BG)]
+        assert face.bg == SLOT_BG[(r["n"] - 1) % len(SLOT_BG)] and face.accent is None
     assert faces[slots[0]].top_bar and not faces[1].top_bar
     for slot in slots[len(state["rows"]):]:
         assert blank(faces[slot]), "a key with no row should show only the background"
@@ -812,8 +811,8 @@ async def _until(what, cond, timeout=5.0):
 
 
 def test_a_key_is_112_square_jpeg_rotated_180(tmp_path):
-    canvas = pcb_canvas(*dock.canvas_size(), seed=1)
-    face = DockFace(lines=("north",), number=1, dot=DOT["busy"], accent=SLOT_BG[0], top_bar=True)
+    canvas = dock.plain_canvas(*dock.canvas_size())
+    face = DockFace(lines=("north",), number=1, dot=DOT["busy"], bg=SLOT_BG[0], top_bar=True)
     jpeg = render(face, dock.key_box(0)[0], canvas)
     assert jpeg[:2] == b"\xff\xd8", "not a JPEG"
     from PIL import Image
@@ -828,8 +827,24 @@ def test_a_key_is_112_square_jpeg_rotated_180(tmp_path):
     assert _brightest(img) == 255, "the white is gone from the key"
 
 
+def test_a_plain_canvas_is_canvas_size_and_all_black():
+    """The background is the Stream Deck's own: plain black, the size the crop boxes are cropped from."""
+    w, h = dock.canvas_size()
+    img = dock.plain_canvas(w, h)
+    assert img.size == (w, h)
+    assert set(img.getdata()) == {(0, 0, 0)}, "the canvas is not plain black"
+
+
+def test_a_blank_key_renders_black():
+    """A key with nothing on it is the canvas showing through: black, not a colour of its own."""
+    from PIL import Image
+    img = Image.open(io.BytesIO(render(DockFace(), dock.key_box(0)[0],
+                                       dock.plain_canvas(*dock.canvas_size()))))
+    assert max(sum(p) for p in img.convert("RGB").getdata()) < 30, "a blank key is not (near) black"
+
+
 def test_a_face_draws_over_the_background_without_the_background_being_flat():
-    canvas = pcb_canvas(*dock.canvas_size(), seed=3)
+    canvas = dock.plain_canvas(*dock.canvas_size())
     face = render(DockFace(lines=("hello",)), dock.key_box(0)[0], canvas)
     assert len(face) > 500, f"an empty-looking key: {len(face)} bytes"
     blank = render(DockFace(), dock.key_box(0)[0], canvas)
