@@ -880,7 +880,7 @@ def test_where_no_interface_has_a_device_the_container_names_are_the_only_ones_d
     """A VM whose /sys/class/net has no device/ anywhere: everything counts except lo and the container plumbing."""
     proc, sys = net_tree(tmp_path, [("eth0", 1_000, 2_000), ("lo", 9_999, 9_999), ("veth0", 8, 8),
                                     ("docker0", 8, 8), ("br-0", 8, 8), ("virbr0", 8, 8), ("cni0", 8, 8),
-                                    ("flannel.1", 8, 8)])
+                                    ("flannel.1", 8, 8), ("loopback0", 8, 8)])
     clk = _Clock()
     s = M.NetSampler(proc, sys, clk)
     assert s.sample()["ifaces"] == ["eth0"]

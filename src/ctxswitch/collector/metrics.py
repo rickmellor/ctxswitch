@@ -611,7 +611,7 @@ class LlmSampler:
 # Interfaces a VM with no /sys/class/net/<iface>/device is told to ignore: loopback and the plumbing containers
 # leave behind, whose bytes are the box talking to its own containers rather than traffic it sent anywhere.
 NET_SKIP = ("lo",)
-NET_SKIP_PREFIXES = ("veth", "docker", "br-", "virbr", "cni", "flannel")
+NET_SKIP_PREFIXES = ("veth", "docker", "br-", "virbr", "cni", "flannel", "loopback")   # loopback0: WSL's mirrored loopback
 
 
 class NetSampler:
