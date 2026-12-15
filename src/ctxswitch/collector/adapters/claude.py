@@ -26,6 +26,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from ctxswitch.common import inject
 from ctxswitch.common.schema import PLAN_ASK, USAGE_KEYS, Ask, ToolTally, Turn, add_usage, question_text, trim
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -284,14 +285,17 @@ class ClaudeParser:
         if stripped.startswith("<task-notification>") and origin == "human":
             origin = "task"                                  # background work reporting in, not the operator
         if self._cur is not None:
-            # a new prompt answers any plain question left open by the previous turn
-            for a in self._cur.asks:
+            # a new prompt answers any plain question left open by the previous turn — unless the "prompt" is a
+            # ctxswitch delivery (a peer session's message, a task notification, an injected tool message): it
+            # still closes and opens a turn, but the operator did not answer the question
+            operator = not (inject.not_operator(text) or origin in ("peer", "task"))
+            for a in (self._cur.asks if operator else []):
                 if a.kind == "plain" and not a.answered:
                     a.answered, a.answer, a.answered_at = True, trim(text, 400), e.get("timestamp")
             self._close(e.get("timestamp"))
             # the plain-ask answer rule above runs before close adds its own; re-check the closed turn
             prev = self._done[-1]
-            for a in prev.asks:
+            for a in (prev.asks if operator else []):
                 if a.kind == "plain" and not a.answered:
                     a.answered, a.answer, a.answered_at = True, trim(text, 400), e.get("timestamp")
         events = self._pending_events; self._pending_events = []

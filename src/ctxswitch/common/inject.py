@@ -19,6 +19,14 @@ ORIGIN_ERR = "origin must be name@app or name@app/device (letters, digits, . _ -
 # after this line, and only its first line is a marker.
 OPERATOR_HEAD = re.compile(r"^Message from (the operator|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?) \(sent with ctxswitch\)")
 AGENT_HEAD = "Message from another agent session"
+TOOL_HEAD = "Message from a tool, not from the operator"
+
+
+def not_operator(text: str) -> bool:
+    """True when ``text`` is something ctxswitch put in front of the agent (a peer session's message, a tool's
+    delivery) rather than the operator typing: its first line carries one of the injection heads above. Such an
+    entry opens a turn but never answers an open question."""
+    return text.lstrip().startswith((AGENT_HEAD, TOOL_HEAD))
 
 
 def origin_header(origin: str) -> str:

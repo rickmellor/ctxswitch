@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ctxswitch.collector.adapters.claude import _POOL_HOOK
+from ctxswitch.common import inject
 from ctxswitch.common.schema import Ask, Turn, trim
 
 USER_INPUT, PLANNER_RESPONSE = 14, 15
@@ -277,7 +278,8 @@ class AgyParser:
     def _user(self, prompt: str, ts: str | None, offset_end: int) -> None:
         if self._cur is not None:
             self._close(ts)
-            for a in self._done[-1].asks:
+            # a ctxswitch delivery (peer session / tool message) closes the turn but is not the operator's answer
+            for a in ([] if inject.not_operator(prompt) else self._done[-1].asks):
                 if a.kind == "plain" and not a.answered:
                     a.answered, a.answer, a.answered_at = True, trim(prompt, 400), ts
         self._cur = Turn(idx=self._n, started_at=ts or "", ended_at=ts, user_text=trim(prompt, self.max_text),
