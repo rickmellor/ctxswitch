@@ -40,6 +40,14 @@ def _u(i=0, o=0, cr=0, cc=0):
     return {"input": i, "output": o, "cache_read": cr, "cache_creation": cc}
 
 
+@pytest.fixture(autouse=True)
+def _no_pacing(monkeypatch):
+    """The hub paces its SAINT fetches (SAINT_MIN_GAP_S between two); these tests make several in a row, so they run
+    with no gap unless they say otherwise — the pacing tests below set their own."""
+    monkeypatch.setattr(S, "SAINT_MIN_GAP_S", 0.0)
+    monkeypatch.setattr(S, "SAINT_FAIL_GAP_S", 0.0)
+
+
 def _hub(store, saint=None, prices=None):
     return TestClient(Hub(store, token="t", saint=saint, prices=prices or {}).app(), headers=H)
 
@@ -208,7 +216,7 @@ def test_the_reason_reported_is_the_one_for_the_url_that_was_asked_about():
         return httpx.Response(200, json={"totals": {"energy_cost_usd": 0.5}})
 
     s = S.SaintUsage(SAINT_URL, transport=httpx.MockTransport(broken))
-    old = S.time.time() - s.ttl - 1                                    # both entries are past the ttl: refreshes due
+    old = S.time.time() - max(s.ttl, s.session_ttl) - 1                                    # both entries are past the ttl: refreshes due
     win = _key(s, **{"from": DAY[:10], "to": NEXT[:10]})
     s._cache[win] = (old, {"totals": {"energy_cost_usd": 0.4}})
     s._cache[_key(s, session="abc")] = (old, {"totals": {"energy_cost_usd": 0.7}})
@@ -222,7 +230,7 @@ def test_the_reason_reported_is_the_one_for_the_url_that_was_asked_about():
     _wait_until(lambda: s.window(DAY, NEXT)["totals"]["energy_cost_usd"] == 0.5, what="the window's fetch to land")
     _settle(s)
     assert s.why({"from": DAY[:10], "to": NEXT[:10]}) is None               # the window's fetch succeeded
-    s._cache[win] = (s._cache[win][0] - s.ttl - 1, s._cache[win][1])        # the window's entry goes stale again
+    s._cache[win] = (s._cache[win][0] - max(s.ttl, s.session_ttl) - 1, s._cache[win][1])        # the window's entry goes stale again
     s.window(DAY, NEXT)                                                    # a request asks for it again
     _settle(s)                                                             # its fetch runs, and answers
     assert s.why({"from": DAY[:10], "to": NEXT[:10]}) is None               # and no reason sticks beside it
@@ -337,7 +345,7 @@ def test_a_stale_value_keeps_answering_while_its_refresh_is_in_flight():
     gate, calls = threading.Event(), []
     s = _saint_on(gate, calls)
     key = _key(s, **{"from": DAY[:10], "to": NEXT[:10]})
-    s._cache[key] = (S.time.time() - s.ttl - 1, {"totals": {"energy_cost_usd": 0.4}})     # stale: a refresh is due
+    s._cache[key] = (S.time.time() - max(s.ttl, s.session_ttl) - 1, {"totals": {"energy_cost_usd": 0.4}})     # stale: a refresh is due
     t0 = time.monotonic()
     assert s.window(DAY, NEXT)["totals"]["energy_cost_usd"] == 0.4
     assert time.monotonic() - t0 < 0.05                      # the stale value answered without waiting for SAINT
@@ -354,7 +362,7 @@ def test_a_refresh_that_gives_up_keeps_the_value_it_would_have_replaced():
     try:
         s = S.SaintUsage(url, timeout=0.3)
         key = (s.url, (("session", "abc"),))
-        s._cache[key] = (S.time.time() - s.ttl - 1, {"totals": {"energy_cost_usd": 0.9}})
+        s._cache[key] = (S.time.time() - max(s.ttl, s.session_ttl) - 1, {"totals": {"energy_cost_usd": 0.9}})
         assert s.session("abc")["totals"]["energy_cost_usd"] == 0.9        # the stale value answers at once
         _wait_until(lambda: s.why({"session": "abc"}) is not None, what="the deadline to end the fetch")
         assert _client_failure(s.why({"session": "abc"}))                    # and that URL is the one blamed
@@ -398,7 +406,7 @@ def test_a_failing_refresh_keeps_the_previous_value_and_says_why():
     key = _key(s, **{"from": DAY[:10], "to": NEXT[:10]})
     s._fetch(key)                                         # the first fetch fills the cache
     s.transport = httpx.MockTransport(broken)            # SAINT goes down before the ttl expires
-    s._cache[key] = (S.time.time() - s.ttl - 1, s._cache[key][1])   # the entry is stale now: a refresh is due
+    s._cache[key] = (S.time.time() - max(s.ttl, s.session_ttl) - 1, s._cache[key][1])   # the entry is stale now: a refresh is due
     s.window(DAY, NEXT)                                  # what a request does: the stale value now, a refresh behind it
     _wait_until(lambda: s.why({"from": DAY[:10], "to": NEXT[:10]}) is not None, what="the refresh to fail")
     assert s.why({"from": DAY[:10], "to": NEXT[:10]}).startswith("ConnectError:")
@@ -450,7 +458,7 @@ def test_every_url_wants_a_refresh_is_queued_once_and_none_is_queued_after_close
     s.close()
     assert s._closed and not s._queued and s._refresher is not None               # closed, drained, refresher stopped
     stale = _key(s, session="stale")
-    s._cache[stale] = (S.time.time() - s.ttl - 1, {"totals": {"energy_cost_usd": 0.4}})
+    s._cache[stale] = (S.time.time() - max(s.ttl, s.session_ttl) - 1, {"totals": {"energy_cost_usd": 0.4}})
     assert s.session("stale")["totals"]["energy_cost_usd"] == 0.4                 # a closed one still serves what it has
     assert not s._queued and len(calls) == 3                                       # and fetches nothing more
 
@@ -711,3 +719,72 @@ def test_health_and_a_session_answer_while_SAINT_is_blocked(tmp_path):
     _wait_until(lambda: calls, what="SAINT to be asked in the background")
     gate.set()
     assert c.get("/v1/health", headers=H).json()["ok"]
+
+
+def _wait_for(pred, what, tries=200):
+    for _ in range(tries):
+        if pred():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"waited on {what} for {tries * 0.01:.1f}s")
+
+
+def test_fetches_are_paced_one_gap_apart_so_saint_s_router_is_not_kept_busy():
+    """Each /usage/v1 call is a full scan of SAINT's request log on its router's event loop: two URLs asked for at once
+    are fetched one gap apart, never back to back."""
+    stamps: list[float] = []
+
+    def handler(req):
+        stamps.append(time.monotonic())
+        return httpx.Response(200, json={"totals": {}})
+    s = S.SaintUsage(SAINT_URL, transport=httpx.MockTransport(handler), min_gap=0.3)
+    try:
+        s.window(DAY, NEXT); s.session("abc")
+        _wait_for(lambda: len(stamps) == 2, "two fetches")
+        assert stamps[1] - stamps[0] >= 0.3, stamps
+    finally:
+        s.close()
+
+
+def test_a_failing_saint_doubles_the_gap_and_an_answer_resets_it():
+    """A Saint that fails is asked less and less often — fail_gap after the first failure, doubling each time, capped at
+    SAINT_MAX_GAP_S — and at the plain gap again once it answers, so a struggling router is not hammered."""
+    results = iter(["down", "down", "ok"])
+    gaps: list[float] = []
+
+    def handler(req):
+        if gaps or True:
+            gaps.append(s._gap)                     # the gap in force when this fetch went out
+        if next(results) == "down":
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, json={"totals": {}})
+    s = S.SaintUsage(SAINT_URL, transport=httpx.MockTransport(handler), ttl=0.0, min_gap=0.01, fail_gap=0.1)
+    try:
+        s.window(DAY, NEXT)
+        _wait_for(lambda: len(gaps) == 1 and s._gap == 0.1, "the first failure's gap")
+        s.window(DAY, NEXT)
+        _wait_for(lambda: len(gaps) == 2 and s._gap == 0.2, "the gap to double on the second failure")
+        s.window(DAY, NEXT)
+        _wait_for(lambda: len(gaps) == 3 and s._gap == 0.01, "an answer to reset the gap")
+    finally:
+        s.close()
+
+
+def test_a_session_s_usage_stays_fresh_longer_than_a_window():
+    """One session's usage changes slowly, so it is asked for far less often than the windows: within session_ttl a
+    second read queues nothing, while a window past its own ttl is queued again."""
+    calls: list[str] = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        return httpx.Response(200, json={"totals": {"n": 1}})
+    s = S.SaintUsage(SAINT_URL, transport=httpx.MockTransport(handler), ttl=0.0, session_ttl=1000.0, min_gap=0.0)
+    try:
+        s.session("abc"); s.window(DAY, NEXT)
+        _wait_for(lambda: len(calls) == 2, "the first two fetches")
+        assert s.session("abc") is not None and s.window(DAY, NEXT) is not None
+        _wait_for(lambda: len(calls) == 3, "the stale window's refetch")
+        time.sleep(0.1)
+        assert sum("session=abc" in c for c in calls) == 1, calls
+    finally:
+        s.close()

@@ -24,8 +24,16 @@ from typing import Any
 
 TOKEN_TYPES = ("input", "output", "cache_read", "cache_creation")
 
-SAINT_TIMEOUT_S = 2.0                              # httpx's deadline on one background fetch of SAINT's /usage/v1
-SAINT_TTL_S = 60.0                                # how long a fetched value is fresh
+SAINT_TIMEOUT_S = 10.0                             # httpx's deadline on one background fetch of SAINT's /usage/v1:
+                                                   # longer than a scan takes, so the router's work is not thrown away
+SAINT_TTL_S = 300.0                                # how long a fetched window is fresh
+SAINT_SESSION_TTL_S = 900.0                        # …and one session's usage, which changes slowly
+# Each /usage/v1 call is a scan of SAINT's whole request log on its router's event loop (~1.3 s of a core, measured
+# 2026-12-15), so the hub paces itself: one fetch at most every SAINT_MIN_GAP_S, rig-wide, and after a failure the gap
+# doubles, up to SAINT_MAX_GAP_S, until a fetch answers again.
+SAINT_MIN_GAP_S = 10.0
+SAINT_FAIL_GAP_S = 20.0                            # the gap after the first failure, then doubling
+SAINT_MAX_GAP_S = 300.0
 
 # USD per 1M tokens, Bedrock on-demand (ccwb, 2026-10-30). Longest-prefix match, so a dated version finds its family.
 RATES: dict[str, dict[str, float]] = {
@@ -175,8 +183,14 @@ class SaintUsage:
     under way or has answered, has no reason — and the next request retries.
     """
 
-    def __init__(self, url: str, timeout: float = SAINT_TIMEOUT_S, ttl: float = SAINT_TTL_S, transport: Any = None):
+    def __init__(self, url: str, timeout: float = SAINT_TIMEOUT_S, ttl: float = SAINT_TTL_S, transport: Any = None,
+                 session_ttl: float = SAINT_SESSION_TTL_S, min_gap: float | None = None,
+                 fail_gap: float | None = None):
         self.url, self.timeout, self.ttl, self.transport = (url or "").rstrip("/"), timeout, ttl, transport
+        self.session_ttl = session_ttl
+        self.min_gap = SAINT_MIN_GAP_S if min_gap is None else min_gap   # read at construction: tests set it to 0
+        self.fail_gap = SAINT_FAIL_GAP_S if fail_gap is None else fail_gap
+        self._gap = self.min_gap                       # the wait before the next fetch: doubles after each failure
         self._cache: dict[Any, tuple[float, Any]] = {}  # params -> (when, value): a stale one still answers
         self._errors: dict[Any, str] = {}              # params -> why its newest fetch failed
         self._lock = threading.Lock()                   # cache, the queue and the reasons share one lock
@@ -215,7 +229,8 @@ class SaintUsage:
         key = (self.url, tuple(sorted(params.items())))
         with self._lock:
             hit = self._cache.get(key)
-            if not hit or time.time() - hit[0] >= self.ttl:
+            ttl = self.session_ttl if "session" in params else self.ttl
+            if not hit or time.time() - hit[0] >= ttl:
                 self._queue(key)              # missing or stale: a refresh is owed (a closed one is owed nothing)
             return hit[1] if hit else None
 
@@ -254,9 +269,13 @@ class SaintUsage:
                 self._queued.discard(key)
                 self._running = key
                 self._errors.pop(key, None)             # this fetch is answering the URL now: its reason is spent
-            self._fetch(key)
+            ok = self._fetch(key)
+            with self._ready:                           # pace the router: a gap after every fetch, longer after a failure
+                self._gap = self.min_gap if ok else min(SAINT_MAX_GAP_S, max(self.fail_gap, self._gap * 2))
+                if self._gap > 0 and not self._closed:
+                    self._ready.wait(self._gap)         # close() notifies, so a closing hub does not sit out the gap
 
-    def _fetch(self, key: Any) -> None:
+    def _fetch(self, key: Any) -> bool:
         """One URL's fetch: cache what it answers; keep the old value and say why when it fails. ``timeout`` is httpx's
         own deadline on the call, so a Saint that stops answering ends this at most ``timeout`` long and the URLs behind
         it still get their turn — no fetch waits on another fetch."""
@@ -264,8 +283,10 @@ class SaintUsage:
             answer = self._fetch_sync(self.url, dict(key[1]), self.timeout)
         except Exception as e:                          # noqa: BLE001 - ConnectError, TimeoutError, …: not ours to raise
             self._fail(key, e)                          # the value it would have replaced stays in the cache
+            return False
         else:
             self._cached(key, answer)
+            return True
         finally:
             with self._ready:
                 self._running = None
