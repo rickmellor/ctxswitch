@@ -57,7 +57,7 @@ def test_the_summary_puts_one_host_a_zone_left_to_right_with_the_load_the_cards_
     assert len(faces) == 4
     assert say(faces) == [
         "'devbox' small='CPU 4% MEM 50% | no GPU | ↓—/s ↑—/s' dim",      # 42 s old on the hub, so dimmed
-        "'gpu-host' small='CPU 37% MEM 66% | GPU 88% LLM 306B/s | ↓1.5K/s ↑125.0K/s'",
+        "'gpu-host' small='CPU 37% MEM 66% | GPU 88% LLM 306 t/s | ↓1.5K/s ↑125.0K/s'",
         "''",
         "''"]
     assert zones(BODY, ["gpu-host"], 0)[0].lines == ("gpu-host",)       # one host picked: one zone, three blank

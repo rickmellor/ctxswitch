@@ -198,7 +198,7 @@ def _host_face(host: str, entry) -> DockFace:
     else:
         second = "no GPU"
     if llm is not None:
-        second = f"GPU {round(avg) if avg is not None else DASH}% LLM {_rate(llm)}"
+        second = f"GPU {round(avg) if avg is not None else DASH}% LLM {DASH if llm is None else f'{llm:.0f}'} t/s"
     net = _net(entry)
     return DockFace(lines=(_fit(host),),
                     small=(f"CPU {_pct(_cpu_pct(entry))} MEM {_pct(_mem_pct(entry))}", _fit(second),
