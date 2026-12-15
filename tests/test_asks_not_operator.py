@@ -23,14 +23,14 @@ def _ask_then(entry):
 
 
 def test_not_operator_recognises_both_heads():
-    assert not_operator(f"{AGENT_HEAD} from rick/other:\n\nplease fix this")
+    assert not_operator(f"{AGENT_HEAD} from devbox/other:\n\nplease fix this")
     assert not_operator(f"  {TOOL_HEAD}\n\nhere is the payload")
     assert not not_operator("yes, do Y")
     assert not not_operator(f"note: {AGENT_HEAD.lower()} wrote to me")   # a prefix match, lower or after prose
 
 
 def test_peer_message_does_not_answer_the_plain_ask():
-    p, t0 = _ask_then(user(f"{AGENT_HEAD} from rick/other session:\n\nplease also run the tests",
+    p, t0 = _ask_then(user(f"{AGENT_HEAD} from devbox/other session:\n\nplease also run the tests",
                            "2026-10-28T10:10:00Z"))
     ask = t0.asks[0]
     assert not ask.answered and ask.answer is None and ask.answered_at is None
