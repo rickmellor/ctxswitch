@@ -276,7 +276,8 @@ class Collector:
         done = self.state.get(f"msg:{mid}")
         if done is None:                               # never write the same message twice, even if the report is lost
             sid = key.split("/", 2)[2]
-            kw = {"from_key": m.get("from_key"), "from_title": m.get("from_title"), "origin": m.get("origin")}
+            kw = {"from_key": m.get("from_key"), "from_title": m.get("from_title"), "origin": m.get("origin"),
+                  "from_tool": m.get("from_tool")}
             err = (await deliver_agy(live, sid, m["body"], mid, **kw) if harness == "agy"
                    else await deliver(live.socket, harness, sid, m["body"], mid, **kw))
             done = err or ""

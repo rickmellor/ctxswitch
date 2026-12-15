@@ -6,7 +6,8 @@ Claude: the inbox socket from its registry (``messagingSocketPath``). It answers
   ``session_id`` and drops a line meant for another session. It arrives as a peer message, held for approval when
   the session is in plan or bypass mode.
 Another agent's message carries agent_header (sender's key, title and host) instead, for both harnesses. An operator
-message relayed by another service (a phone app) carries its ``origin`` in the operator's place: common/inject.py.
+message relayed by another service (a phone app) carries its ``origin`` in the operator's place; one a tool sent
+(``from_tool``: a watchdog) heads with TOOL_HEAD and names it. Both: common/inject.py.
 pi: the socket the ctxswitch extension opens (pi_ext/ctxswitch.ts). It answers {"ok": true} or {"ok": false,
   "error": ...} after handing the text to pi.sendUserMessage (queued as a follow-up while pi is busy).
 agy has no socket (deliver_agy): typed into its tmux pane while it sits at its prompt, else written to the inbox
@@ -58,10 +59,14 @@ def agent_header(from_key: str, title: str | None = None, harness: str = "pi") -
 
 
 def message_text(body: str, harness: str, from_key: str | None = None, from_title: str | None = None,
-                 origin: str | None = None) -> str:
+                 origin: str | None = None, from_tool: str | None = None) -> str:
     """What the session is shown: another agent's header, or the operator's where the session would otherwise
     read the message as the operator's own prompt (pi shows it as a prompt, so it gets none of them). An operator
-    message relayed from elsewhere (``origin``: a phone app) keeps their weight but says where it came from."""
+    message relayed from elsewhere (``origin``: a phone app) keeps their weight but says where it came from. A
+    ``from_tool`` (a watchdog, a daemon) is not the operator either: it heads with TOOL_HEAD and names itself, on
+    every harness, pi included — an alert from a tool must not read as a prompt the operator typed."""
+    if from_tool:
+        return f"{inject.TOOL_HEAD} ({from_tool}, sent with ctxswitch):\n\n" + body
     if from_key:
         return agent_header(from_key, from_title, harness) + body
     if harness not in ("claude", "agy"):
@@ -70,21 +75,22 @@ def message_text(body: str, harness: str, from_key: str | None = None, from_titl
 
 
 def line(harness: str, session_id: str, body: str, msg_id: int, from_key: str | None = None, from_title: str | None = None,
-         origin: str | None = None) -> bytes:
-    content = message_text(body, harness, from_key, from_title, origin)
+         origin: str | None = None, from_tool: str | None = None) -> bytes:
+    content = message_text(body, harness, from_key, from_title, origin, from_tool)
     return (json.dumps({"type": "user", "message": {"content": content}, "msg_id": f"ctx-{msg_id}",
                         "session_id": session_id}) + "\n").encode()
 
 
 async def deliver(socket_path: str, harness: str, session_id: str, body: str, msg_id: int, timeout: float = TIMEOUT,
-                  from_key: str | None = None, from_title: str | None = None, origin: str | None = None) -> str | None:
+                  from_key: str | None = None, from_title: str | None = None, origin: str | None = None,
+                  from_tool: str | None = None) -> str | None:
     """None when the session took it, else why not."""
     try:
         r, w = await asyncio.wait_for(asyncio.open_unix_connection(socket_path), timeout)
     except (OSError, asyncio.TimeoutError) as e:
         return f"can't connect to the session's socket: {e.__class__.__name__}"
     try:
-        w.write(line(harness, session_id, body, msg_id, from_key, from_title, origin))
+        w.write(line(harness, session_id, body, msg_id, from_key, from_title, origin, from_tool))
         await asyncio.wait_for(w.drain(), timeout)
         if harness != "pi":
             return None
@@ -186,11 +192,11 @@ async def _type_into_pane(pane: str, text: str, msg_id: int, run: Callable[..., 
 async def deliver_agy(live: Liveness, session_id: str, body: str, msg_id: int, from_key: str | None = None,
                       from_title: str | None = None, run: Callable[..., Any] = subprocess.run,
                       inbox_dir: Path | None = None, proc: str | None = None,
-                      origin: str | None = None) -> str | None:
+                      origin: str | None = None, from_tool: str | None = None) -> str | None:
     """None once an idle agy took the message through its pane or it reached the inbox, else why neither worked.
     A busy session's PreInvocation hook injects it mid-turn, Stop catches what is left at the turn's end; an idle
     one outside tmux takes it with its next turn."""
-    text = message_text(body, "agy", from_key, from_title, origin)
+    text = message_text(body, "agy", from_key, from_title, origin, from_tool)
     at = live.tmux_at or ""
     pane = at.rsplit(".", 1)[-1] if "." in at else None      # "<session>:<window_id>.<pane_id>"
     if live.status == "idle" and pane:

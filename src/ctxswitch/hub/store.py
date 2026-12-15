@@ -26,6 +26,9 @@ deliver one as yours. AGENT_BACKLOG of one sender's messages to one recipient ma
 the order they were sent (a later one waits while an earlier one is undelivered), and AGENT_PER_HOUR per sender, so
 two agents can't keep each other busy.
 
+A tool's message (``from_tool`` = the tool's name, e.g. ``saint-watch``) is neither: its turn is recorded as a
+``tool``'s, and delivery heads it with inject.TOOL_HEAD so it never reads as the operator typing.
+
 Workstreams: sessions on the same repo (by remote, so clones on other hosts match) and branch; see workstream_of.
 
 A prompt that reads like another session's work, or like no session's, is recorded in ``misplaced`` — by the hook's
@@ -77,7 +80,7 @@ CREATE INDEX IF NOT EXISTS ledger_key ON ledger(key, kind, active);
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL,
     from_host TEXT, created REAL NOT NULL, sent_at REAL, delivered_at REAL, turn_idx INTEGER, reply TEXT, error TEXT,
-    ask_ref TEXT, from_key TEXT, workstream TEXT, mid_turn INTEGER NOT NULL DEFAULT 0, origin TEXT
+    ask_ref TEXT, from_key TEXT, workstream TEXT, mid_turn INTEGER NOT NULL DEFAULT 0, origin TEXT, from_tool TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_key ON messages(key, status);
 CREATE TABLE IF NOT EXISTS links (
@@ -205,7 +208,7 @@ class Store:
             if col not in cols:
                 self.db.execute(f"ALTER TABLE sessions ADD COLUMN {col} {typ}")
         mcols = {r[1] for r in self.db.execute("PRAGMA table_info(messages)")}
-        for col in ("ask_ref", "from_key", "workstream", "origin"):
+        for col in ("ask_ref", "from_key", "workstream", "origin", "from_tool"):
             if col not in mcols:
                 self.db.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
         if "mid_turn" not in mcols:                 # older databases: no delivery was ever marked mid-turn
@@ -318,9 +321,10 @@ class Store:
 
     # -- messages ---------------------------------------------------------------------------------------------------
     def add_message(self, key: str, body: str, from_host: str | None = None, ask_ref: str | None = None,
-                    from_key: str | None = None, origin: str | None = None) -> int:
+                    from_key: str | None = None, origin: str | None = None, from_tool: str | None = None) -> int:
+        """``from_tool``: a tool (a watchdog, a daemon) sending it — neither the operator nor a session."""
         with self._lock:
-            return self._insert_message(key, body, from_host, ask_ref, from_key, origin=origin)
+            return self._insert_message(key, body, from_host, ask_ref, from_key, origin=origin, from_tool=from_tool)
 
     def add_workstream_message(self, workstream: str, body: str, from_host: str | None = None,
                                origin: str | None = None) -> int:
@@ -340,9 +344,10 @@ class Store:
         return [dict(r) for r in self.db.execute("SELECT * FROM messages WHERE key='' AND workstream=? AND status='queued' ORDER BY id", (workstream,))]
 
     def _insert_message(self, key: str, body: str, from_host: str | None, ask_ref: str | None, from_key: str | None,
-                        workstream: str | None = None, origin: str | None = None) -> int:
-        cur = self.db.execute("INSERT INTO messages(key,body,status,from_host,created,ask_ref,from_key,workstream,origin) VALUES(?,?,?,?,?,?,?,?,?)",
-                              (key, body, "queued", from_host, time.time(), ask_ref, from_key, workstream, origin))
+                        workstream: str | None = None, origin: str | None = None, from_tool: str | None = None) -> int:
+        cur = self.db.execute("INSERT INTO messages(key,body,status,from_host,created,ask_ref,from_key,workstream,origin,"
+                              "from_tool) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                              (key, body, "queued", from_host, time.time(), ask_ref, from_key, workstream, origin, from_tool))
         self._bump()
         return int(cur.lastrowid)
 
@@ -365,7 +370,7 @@ class Store:
         self._bind_workstream_messages(host_id)
         cutoff = time.time() - SENT_STALE_S
         # a harness that can't take one is filtered here too: api refuses them, but a row queued before that must not go out
-        q = (f"SELECT m.id, m.key, m.body, s.harness, m.from_key, m.origin, COALESCE(NULLIF(f.live_name,''), f.title) AS from_title "
+        q = (f"SELECT m.id, m.key, m.body, s.harness, m.from_key, m.origin, m.from_tool, COALESCE(NULLIF(f.live_name,''), f.title) AS from_title "
              f"FROM messages m JOIN sessions s ON s.key=m.key LEFT JOIN sessions f ON f.key=m.from_key WHERE m.status='queued' "
              f"AND s.host_id=? AND s.live_status IN ({_LIVE_SQL}) "
              f"AND s.harness NOT IN ({','.join(repr(h) for h in NOT_DELIVERABLE)}) "
@@ -442,12 +447,12 @@ class Store:
         and leaves the turn's own text and origin alone — it belongs to the prompt that started it. A prompt naming the
         same message wins: that turn *is* the delivery's.
         """
-        m = self.db.execute("SELECT id, body, status, from_key, mid_turn, origin FROM messages WHERE key=? AND turn_idx=?",
+        m = self.db.execute("SELECT id, body, status, from_key, mid_turn, origin, from_tool FROM messages WHERE key=? AND turn_idx=?",
                             (key, t["idx"])).fetchone()
         text = _norm(t.get("user_text"))
         mid = [_norm(x) for x in t.get("mid_texts") or []]
         prompt_hit = mid_hit = None
-        for r in self.db.execute("SELECT id, body, status, from_key, origin FROM messages WHERE key=? "
+        for r in self.db.execute("SELECT id, body, status, from_key, origin, from_tool FROM messages WHERE key=? "
                                  "AND status='sent' ORDER BY id", (key,)):
             want = _norm(r["body"])[:MATCH_CHARS]
             in_prompt, in_mid = want in text, any(want in x for x in mid)
@@ -470,7 +475,9 @@ class Store:
             # the turn keeps its own prompt and origin, so it isn't labelled the sender's: only say which message it took
             t.update(message_id=m["id"])
         else:
-            t.update(user_text=m["body"], user_origin="peer" if m["from_key"] else "human", via="ctx", message_id=m["id"])
+            # a tool's message is nobody's prompt: not yours ("human") and not a peer session's ("peer")
+            t.update(user_text=m["body"], user_origin="tool" if m["from_tool"] else "peer" if m["from_key"] else "human",
+                     via="ctx", message_id=m["id"])
             if m["from_key"]:
                 t["from_key"] = m["from_key"]
             if m["origin"]:                                 # still your turn; the ledger and recap can say it came by bridge

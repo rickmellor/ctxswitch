@@ -2,7 +2,8 @@
 
   ctx ls [--host H | --all] [--live]     one line per session (default: this host)
   ctx show <key-or-prefix>               ledger view: meta, open asks, recent exchanges
-  ctx send <key-or-prefix> [text | -] [--buffer]   message a session (queued until it runs); --buffer = tmux paste buffer
+  ctx send <key-or-prefix> [text | -] [--buffer]   message a session (queued until it runs); --buffer = tmux paste
+                                     buffer; --from-tool NAME says it is a tool's message, not yours
   ctx send --cancel <id>                 cancel a message that is still queued
   ctx reply <key-or-prefix> [text | -]   answer the session's open question (a message linked to it)
   ctx attention [--all]                  what needs the operator, oldest wait first
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import socket
 import sys
@@ -95,6 +97,8 @@ def cmd_send(a) -> int:
         return 0 if ok else 1
     if not a.key:
         print("usage: ctx send <session> [text | -] [--buffer]"); return 2
+    if getattr(a, "from_tool", None) and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", a.from_tool):
+        print("--from-tool: 1-40 letters, digits, . _ -"); return 2
     if a.buffer:
         import subprocess
         r = subprocess.run(["tmux", "show-buffer"], capture_output=True, text=True)
@@ -122,7 +126,7 @@ def cmd_send(a) -> int:
     if s is None or why:
         print(why or "not found"); return 1
     try:
-        mid = c.send(key, body, load().host_id)
+        mid = c.send(key, body, load().host_id, from_tool=getattr(a, "from_tool", None))
     except ValueError as e:
         print(f"not sent: {e}"); return 1
     live = s.get("live_status") in LIVE
@@ -339,6 +343,7 @@ def main(argv=None) -> None:
     p.add_argument("--buffer", action="store_true", help="send the tmux paste buffer (e.g. a copy-mode selection)")
     p.add_argument("--cancel", type=int, metavar="ID", help="cancel a queued message")
     p.add_argument("--work", action="store_true", help="to its workstream (repo + branch): whichever session is, or next is, live on it")
+    p.add_argument("--from-tool", metavar="NAME", help="say the message is from a tool (e.g. a watchdog), not from you")
     p = sub.add_parser("retire", help="retire an instruction that no longer holds (ids in `ctx show`)"); p.set_defaults(fn=cmd_retire)
     p.add_argument("key"); p.add_argument("id", type=int)
     p = sub.add_parser("move", help="send a session elsewhere: to another Claude account (a move) or another agent (a handoff)"); p.set_defaults(fn=cmd_move)

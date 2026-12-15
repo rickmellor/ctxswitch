@@ -8,12 +8,12 @@
   POST /v1/sessions/{key}/viewed   {at}
   GET  /v1/sessions/{key}/brief    {text: resume briefing or null}  (hub/brief.py)
   POST /v1/sessions/{key}/ledger/{id}/retire   operator retires a ledger row (e.g. an instruction that no longer holds)
-  POST /v1/sessions/{key}/messages   {body, from_host, answers, from_key, origin} -> {id}   queue a message for a
-                                     session (live or not); answers = ref of the open plain-text ask it replies to (a
-                                     quick-reply); from_key = the agent session sending it (none: the operator);
-                                     origin = name@app[/device] when a service relays the operator's own message (a
-                                     phone app) — a claim by whoever holds the hub token, no extra auth, and never
-                                     with from_key
+  POST /v1/sessions/{key}/messages   {body, from_host, answers, from_key, origin, from_tool} -> {id}   queue a
+                                     message for a session (live or not); answers = ref of the open plain-text ask it
+                                     replies to (a quick-reply); from_key = the agent session sending it, from_tool =
+                                     the tool sending it (a watchdog), origin = name@app[/device] when a service
+                                     relays the operator's own message (a phone app); one sender per message. These
+                                     are claims by whoever holds the hub token, no extra auth.
   POST /v1/workstreams/messages      {workstream, body, from_host, origin} -> {id}   for whichever session is (or next
                                      is) live on that repo + branch, any host
   POST /v1/messages/{id}/cancel      a queued message only
@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from datetime import timedelta
 from typing import Any
@@ -80,6 +81,23 @@ def _origin(body: dict) -> tuple[str | None, JSONResponse | None]:
     if body.get("from_key") is not None:
         return None, JSONResponse({"error": "origin is for operator messages; an agent's message has from_key"}, 400)
     return origin, None
+
+
+TOOL_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+TOOL_ERR = "from_tool must be 1-40 letters, digits, . _ -"
+
+
+def _tool(body: dict) -> tuple[str | None, JSONResponse | None]:
+    """The ``from_tool`` a message arrives with (a watchdog or other daemon is not the operator, so it says it), and
+    the answer to send instead when the name isn't one: at most 40 short characters, as a header goes."""
+    tool = body.get("from_tool")
+    if tool is None:
+        return None, None
+    if not isinstance(tool, str) or not TOOL_RE.match(tool):
+        return None, JSONResponse({"error": TOOL_ERR}, 400)
+    if body.get("from_key") is not None or body.get("origin") is not None:
+        return None, JSONResponse({"error": "a message has one sender: from_key, origin or from_tool"}, 400)
+    return tool, None
 
 
 class Hub:
@@ -358,6 +376,9 @@ class Hub:
         origin, bad = _origin(body)
         if bad:
             return bad
+        tool, bad = _tool(body)
+        if bad:
+            return bad
         if sender is not None:
             if not isinstance(sender, str) or self.store.session(sender, turns=0) is None:
                 return JSONResponse({"error": f"no session {sender!r} to send from"}, 400)
@@ -374,7 +395,7 @@ class Hub:
                 return JSONResponse({"error": "that question is already answered, an answer is on its way, or it isn't this session's"}, 409)
             if ask["kind"] not in REPLYABLE:
                 return JSONResponse({"error": f"a {ask['kind']} ask is a dialog in the session: answer it there"}, 400)
-        mid = self.store.add_message(key, text, body.get("from_host"), ref, sender, origin)
+        mid = self.store.add_message(key, text, body.get("from_host"), ref, sender, origin, tool)
         self._notify()
         return JSONResponse({"id": mid})
 

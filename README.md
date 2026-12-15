@@ -670,7 +670,7 @@ pop-up when an agent finishes its turn as well. Outside tmux the TUI shows its o
 |---|---|
 | `ctx ls [--host H \| --all] [--live]` | one line per session (default: this host) |
 | `ctx show <key-or-title-fragment>` | one session in full: what's new since you looked, purpose, recap, your instructions, the agent's claims, open asks, decisions, the same work on other hosts, recent exchanges (marks it viewed; `--no-mark` to not) |
-| `ctx send <session> [text \| -] [--buffer] [--work] [--cancel ID]` | message a session (text, stdin with `-` or no text, or the tmux paste buffer); `--work`: its workstream instead; `--cancel` withdraws a queued one |
+| `ctx send <session> [text \| -] [--buffer] [--work] [--cancel ID]` | message a session (text, stdin with `-` or no text, or the tmux paste buffer); `--work`: its workstream instead; `--from-tool NAME` says a tool (a watchdog) sent it, so it's headed "Message from a tool, not from the operator" and never reads as something you typed; `--cancel` withdraws a queued one |
 | `ctx retire <session> <id>` | retire an instruction that no longer holds (`ctx show` prints the ids) |
 | `ctx reply <session> [text \| -]` | answer the question it's waiting on (see Answering a question) |
 | `ctx move <session> --to <profile \| pi \| agy \| claude[:profile]> [--end] [--brief] [--no-resume]` | send a session elsewhere (`x` on the board): a Claude profile name moves it between accounts; an agent name hands it off (a document plus an opening prompt; `--brief` for the last few exchanges only). `--end` ends a running one in ctx's tmux first; `--no-resume` prints the command instead |
