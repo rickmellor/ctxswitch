@@ -10,7 +10,7 @@ from ctxswitch.common.config import CollectorConfig
 
 T0 = datetime(2026, 10, 30, 0, 0, 0, tzinfo=timezone.utc)
 START = {"event": "start", "job": "J1", "sid": "S1", "session": "P",
-         "workdir": "/home/rick/repos/demo", "brief": "/tmp/sa/demo/brief.md", "profile": "pool"}
+         "workdir": "/home/dev/repos/demo", "brief": "/tmp/sa/demo/brief.md", "profile": "pool"}
 
 
 def test_a_ledger_parent_host_rides_along(tmp_path):
