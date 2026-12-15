@@ -174,6 +174,12 @@ def mis_disregard(row: dict) -> str:
             "\"): it was meant for another session. Stop any work on it and don't undo anything unless I ask.")
 
 
+def reply_body(ask_text: str, typed: str) -> str:
+    """What the session gets for a quick reply: which question it answers, then what you typed. The ask is quoted on
+    one line so a bare "no" still reads as an answer; a long one is cut."""
+    return f'Re your question "{fmt.one_line(ask_text, 120)}":\n\n{typed}'
+
+
 def waiting_on(s: dict) -> str | None:
     """What a waiting session waits on, for the line under its row: its open question, or the dialog it has up.
     None unless it's waiting (an ended one's stale question isn't waiting on you)."""
@@ -1300,7 +1306,7 @@ class CtxApp(App):
         self._looked_posted: dict[str, float] = {}   # key -> when its viewed was last posted (monotonic)
         self.reach: dict[str, str] = {}             # key -> tmux.REACH_GLYPH key (how Enter can open it)
         self.input_mode = "filter"                   # what the bottom Input is for: "filter" | "new:<harness>" | "msg:<key>" | …
-        self.pending_reply: tuple[str, str] | None = None   # (session key, ask ref) the reply input answers
+        self.pending_reply: tuple[str, str, str] | None = None   # (session key, ask ref, ask text) the reply input answers
         self.pending_rules: tuple[str, list[int]] | None = None   # (session key, row ids by number) x retires one of
         self.pending_prompt: tuple[dict, dict] | None = None      # t: (the session a drifted prompt landed in, the row)
         self.slots: list[str] = []                   # session keys by their row number, for Alt+N
@@ -2491,7 +2497,7 @@ class CtxApp(App):
         ask, why = fmt.reply_target(s)
         if ask is None:
             self.notify(why, severity="warning", timeout=6); return
-        self.pending_reply = (s["key"], ask["ref"])
+        self.pending_reply = (s["key"], ask["ref"], ask["text"])
         self._show_input("reply", f"answer \"{fmt.one_line(ask['text'], 50)}\", enter to send")
 
     def _mis_mark(self, s: dict) -> str:
@@ -2879,7 +2885,7 @@ class CtxApp(App):
             target, self.pending_reply = self.pending_reply, None
             self.input_mode = "filter"; self.query_one("#filter", Input).value = ""
             if target and value.strip():
-                self.send_message(target[0], value, target[1])
+                self.send_message(target[0], reply_body(target[2], value), target[1])
             return
         if mode == "retire":
             target, self.pending_rules = self.pending_rules, None
