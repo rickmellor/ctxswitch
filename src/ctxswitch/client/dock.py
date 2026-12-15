@@ -62,6 +62,9 @@ CURSOR_SHOW_S = 3.0              # the cursor's glow is shown this long after th
                                  # it hides the key's own status otherwise)
 HEARTBEAT_S = 5.0                    # the device drops off USB about 50 s after the host goes quiet
 DEVICE_POLL_S = 2.0                  # how often to look for one after it is gone
+METRICS_S = 2.0                      # how often the hub is asked for the CPU/GPU body the strip shows
+KNOB1_LEFT, KNOB1_RIGHT = 0xa0, 0xa1      # knob 1's turns: one metrics page back / forward
+KNOB1_PRESS = 0x37                        # knob 1's press: back to the summary page
 BRIGHTNESS = 60                      # key light on connect
 DIAL_BRIGHTNESS = 10                 # …and the dial LEDs, which are too bright at 25 % (measured)
 CURSOR = "#00ff66"                   # the dock cursor's border, and knob 4's LED
@@ -139,6 +142,8 @@ class DockLayout:
         self.start_offset = 0              # the 0-based first recent row the top row shows on its first step
         self.harness = 0                   # the harness its second step has picked, 0-based into `options`
         self.harness_offset = 0
+        self.metrics: dict | None = None   # the hub's GET /v1/metrics body, as the app polls it
+        self.metric_page = 0               # which of the strip's metrics pages knob 1 is on, 0-based
 
     # ----------------------------------------------------------------------------------------- the cursor
 
@@ -255,10 +260,20 @@ class DockLayout:
         the strip's four zones 1..4. Every key is here, whether or not there is a board — the dock shows all ten keys
         either way, and a face that is missing would stay on the plastic from the last paint. At time ``t`` the
         cursor's glow shows only within CURSOR_SHOW_S of the knob's last turn or press, and only on the focused row;
-        with no ``t`` it always shows."""
+        with no ``t`` it always shows. The strip is the board's CPU/GPU page unless the restart page is up or knob
+        4's glow is showing on the sessions row; then it is one face over all four zones."""
         glow = self.glowing(t)
         if self.start_step and state is not None and state.get("modal") == "start":
             return self.start_plan(state, glow)
+        faces: dict[int, DockFace] = {}
+        faces.update(self.key_plan(state, glow))
+        faces.update(self.action_plan(state, glow))
+        faces.update(self.strip_plan(state, t, glow))
+        return faces
+
+    def key_plan(self, state: dict | None, glow: bool) -> dict[int, DockFace]:
+        """The top row: the five rows the window shows, each its number, title, dot and slot colour, and a blank face
+        where there is no row — the keys past the last one are planned too, or they keep the last paint."""
         faces: dict[int, DockFace] = {}
         for i, r in enumerate(self.key_rows(state) if state is not None else [None] * COLS):
             if r is None:
@@ -269,12 +284,17 @@ class DockLayout:
                                            dot=DOT.get(r.get("state"), DOT["unknown"]),
                                            bg=SLOT_BG[(n - 1) % len(SLOT_BG)], top_bar=bool(r.get("visible")),
                                            cursor=glow and self.row == SESSIONS and n == self.cursor)
-        for i, code in enumerate(ACTION_CODES):
-            faces[dock_slot(STRIP + i)] = self.action_face(state, code, glow)
-        strip = self.strip(state)
-        for box, slot in strip_boxes():
-            faces[slot] = strip
         return faces
+
+    def action_plan(self, state: dict | None, glow: bool) -> dict[int, DockFace]:
+        """The bottom row: the board's commands, or `cancel` while it has a modal up."""
+        return {dock_slot(STRIP + i): self.action_face(state, code, glow)
+                for i, code in enumerate(ACTION_CODES)}
+
+    def strip_plan(self, state: dict | None, t: float | None, glow: bool) -> dict[int, DockFace]:
+        """The strip's four zones, each its own face: the board's CPU/GPU page, or the one thing that stands in for it
+        while the restart page is up or knob 4's glow is showing on the sessions row."""
+        return {slot: face for (_box, slot), face in zip(strip_boxes(), self.strip_zones(state, t, glow))}
 
     def action_face(self, state: dict | None, code: int, glow: bool = False) -> DockFace:
         """One bottom-row key: the command it sends, or — while the board has a modal up — `cancel`, except the kill key
@@ -422,11 +442,72 @@ class DockLayout:
         return self.start_button(state, START_BUTTONS[START_HARNESS].index("launch"))
 
     def strip(self, state: dict | None) -> DockFace:
-        """The touch strip's face: the cursor's row over the background, or "no board" while there is no board."""
+        """The touch strip's face, while the strip says one thing over all four zones: the cursor's row over the
+        background, or "no board" while there is no board. The metrics zones are four faces of their own — `plan`
+        lays those out instead of asking this."""
         if state is None:
             return DockFace(lines=("no board",), dim=True)
         row = self.row_at(state, self.cursor) or {}
         return DockFace(lines=(_big(row),), small=_small(row))
+
+    # ------------------------------------------------------------------------------------- the strip: metrics pages
+
+    def picked(self, state: dict | None) -> list[str]:
+        """The hosts the board chose to show (its `G` picker); an older board sends no such field, and then every
+        host the hub has a sample from is shown."""
+        hosts = (state or {}).get("metrics_hosts")
+        return [h for h in hosts] if isinstance(hosts, list) else []
+
+    def n_pages(self, state: dict | None) -> int:
+        """How many pages the strip has to show: the summary, and one a shown host."""
+        return len(dock_metrics.pages(self.metrics, self.picked(state)))
+
+    def metric_zone(self, state: dict | None, zone: int, t: float | None = None) -> DockFace:
+        """Zone ``zone`` (0..3) of the strip as one metrics face, on the page knob 1 is on."""
+        return dock_metrics.zones(self.metrics, self.picked(state), self.metric_page)[zone]
+
+    def strip_zones(self, state: dict | None, t: float | None = None,
+                    glow: bool | None = None) -> list[DockFace]:
+        """What the strip's four zones show, right now: the board's CPU/GPU page, unless the restart page is up or
+        knob 4's glow is lit on the sessions row — then it is one thing over all four zones. With no board it is
+        "no board". ``t`` is the clock and ``glow``, when it is handed, the glow ``plan`` already worked out for that
+        same clock."""
+        if state is None:                          # no board at all: the strip still says so, over all four zones
+            one = self.strip(None)
+            return [one] * 4
+        if not self._strip_metrics(state, t, glow):
+            return [self.strip(state)] * 4
+        return dock_metrics.zones(self.metrics, self.picked(state), self.metric_page)
+
+    def _strip_metrics(self, state: dict | None, t: float | None, glow: bool | None = None) -> bool:
+        """Whether the strip is the metrics page rather than the sessions row's own face: unless knob 4's glow is
+        showing on that row. (With no board there is no glow, so there is nothing to stand in the way — but `strip`
+        says "no board" either way.)"""
+        if self.start_step and (state or {}).get("modal") == "start":
+            return False
+        return not ((self.glowing(t) if glow is None else glow) and self.row == SESSIONS)
+
+    def turn_metric(self, delta: int, state: dict | None = None) -> int:
+        """Knob 1 turned one detent: one metrics page back or forward, wrapping — past the last host it comes back to
+        the summary, and back off the summary goes to the last one. Returns the page it landed on."""
+        n = self.n_pages(state)
+        self.metric_page = (int(self.metric_page) + int(delta)) % n
+        return self.metric_page
+
+    def metric_page_first(self, state: dict | None = None) -> int:
+        """Knob 1 pressed: the strip goes back to the summary page. Returns the page it landed on."""
+        self.metric_page = 0
+        return self.metric_page
+
+    def on_knob1(self, state: dict | None, code: int, pressed: bool) -> list[dict]:
+        """Knob 1's three events. It pages the strip's metrics and sends the board nothing at all — and it never
+        touches knob 4's glow, which is the sessions row's business."""
+        if code == KNOB1_PRESS:
+            self.metric_page_first()
+            return []
+        if code in (KNOB1_LEFT, KNOB1_RIGHT):
+            self.turn_metric(-1 if code == KNOB1_LEFT else +1, state)
+        return []
 
     # ----------------------------------------------------------------------------------------- the presses
 
@@ -513,9 +594,11 @@ class DockLayout:
 
     def on_input(self, state: dict | None, code: int, pressed: bool, t: float) -> list[dict]:
         """Any of the dock's input codes, by where the code falls: the top row, the bottom row and knob 4 as above,
-        strip taps, the other knobs and swipes parsed and doing nothing for now."""
+        knob 1 as the metrics pages, strip taps, the other knobs and swipes parsed and doing nothing for now."""
         if code in (0x70, 0x71):                                # a turn arrives as state 0 (measured): it is no release
             return self.on_knob4(state, code, True, t)
+        if code in (KNOB1_LEFT, KNOB1_RIGHT):                    # knob 1 pages the strip; its turn arrives as state 0
+            return self.on_knob1(state, code, pressed)
         if not pressed:
             return []
         if code in range(0x01, COLS + 1):
@@ -524,6 +607,8 @@ class DockLayout:
             return self.on_action(state, code, pressed)
         if code in (0x70, 0x71, 0x36):
             return self.on_knob4(state, code, pressed, t)
+        if code == KNOB1_PRESS:
+            return self.on_knob1(state, code, pressed)
         return []
 
 
@@ -543,6 +628,11 @@ def _small(row: dict) -> tuple[str, ...]:
     if not row:
         return ()
     return (f"{row.get('host') or '—'} · {row.get('state') or 'unknown'}",)
+
+
+# the strip's CPU/GPU pages are `dock_metrics`'s, which takes DockFace and `_title` from here — imported when this
+# module is whole, or the two would import each other
+from ctxswitch.client import dock_metrics          # noqa: E402  (after `_title`, which it needs)
 
 
 # ------------------------------------------------------------------------------------------------- drawing
@@ -857,9 +947,14 @@ class DockApp:
 
     def __init__(self, device=None, board=None, layout: DockLayout | None = None, log=print,
                  heartbeat_s: float = HEARTBEAT_S, open_device=None, poll_s: float = DEVICE_POLL_S,
-                 clock=time.monotonic, no_device: bool = False):
+                 clock=time.monotonic, no_device: bool = False, fetch_metrics=None,
+                 metrics_s: float = METRICS_S):
         self.device = device
         self.board = board
+        self.fetch_metrics = fetch_metrics         # the hub's GET /v1/metrics body; None means never ask
+        self.metrics_s = metrics_s
+        self._metrics_thread: threading.Thread | None = None
+        self._metrics_said = False
         self.layout = layout or DockLayout()
         self.log = log
         self.heartbeat_s = heartbeat_s
@@ -878,6 +973,8 @@ class DockApp:
     def start(self, loop=None) -> None:
         self.loop = loop or asyncio.get_running_loop()
         self.board.subscribe(self._state, loop=self.loop)
+        if self.fetch_metrics is not None:
+            self._start_metrics()
         if self.heartbeat_s:
             self._timers.append(self.loop.create_task(self._heartbeat()))
         if not self.no_device and self.open_device is not None:
@@ -1015,6 +1112,41 @@ class DockApp:
 
     # ------------------------------------------------------------------------------------------- painting
 
+    def _start_metrics(self) -> None:
+        """The hub's metrics on their own clock, in a thread of their own: the strip's page is data the dock did not
+        ask the board for, and a hub that answers slowly must not hold up the keys."""
+        self._metrics_thread = threading.Thread(target=self._metrics_loop, daemon=True, name="dock-metrics")
+        self._metrics_thread.start()
+
+    def _metrics_loop(self) -> None:
+        """Poll until the process ends — a daemon, so nothing holds it open. Each turn is the loop's: it asks for the
+        body, waits `METRICS_S` on its own clock and hands what came back over, so the app's `_paint` stays on its
+        thread."""
+        while True:
+            body, err = None, None
+            try:
+                body = self.fetch_metrics()
+            except Exception as e:                              # noqa: BLE001 - a hub that is down is a None body
+                err = str(e) or e.__class__.__name__
+            if self.loop is not None:
+                self.loop.call_soon_threadsafe(self._metrics_hand, body, err)
+            time.sleep(self.metrics_s)
+
+    def _metrics_hand(self, body: dict | None, err: str | None = None) -> None:
+        """One poll's answer, on the loop's thread: the strip's page is the body, and the faces follow it. An error
+        says so once — not every two seconds — and still clears the strip, which then reads "no metrics"."""
+        if err is not None and not self._metrics_said:
+            self._metrics_said = True
+            self.log(f"hub metrics: {err}")
+        if err is None:
+            self._metrics_said = False
+        self.set_metrics(body)
+
+    def set_metrics(self, body: dict | None) -> int:
+        """Take the hub's metrics body: the strip's page, repainted — only the slots that changed go out."""
+        self.layout.metrics = body
+        return self._paint()
+
     def _state(self, state: dict | None) -> None:
         self.refresh(state)
 
@@ -1067,7 +1199,8 @@ class DockApp:
         reqs = self.layout.on_input(self.state, ev.code, ev.state == 1, self.clock())
         self._paint()                    # a turn sends nothing but moves the cursor: _paint sends only what changed
         if self.loop is not None and ev.code in (0x70, 0x71, 0x36):
-            self.loop.call_later(CURSOR_SHOW_S + 0.05, self._paint)   # …and the glow goes out when its time is up
+            self.loop.call_later(CURSOR_SHOW_S + 0.05, self._paint)   # …and the glow goes out when its time is up,
+                                                                      # which brings the strip's metrics back
         for req in reqs:
             _send(self.board, req, self.loop, self.log)
 
@@ -1101,13 +1234,21 @@ def main(argv=None) -> int:
             return 2
     log = lambda m: print(m, file=sys.stderr)                   # noqa: E731 - the same shape as `ctx deck`
     board = BoardClient(sock_path(a.sock), log=log)
+
     def open_device() -> N4Pro:
         # a dock opened, its reader handing every event to the app — the poll calls this until one is found
         dev = N4Pro(on_input=lambda ev: app._input(ev), log=log)
         dev.open()
         return dev
+
+    def fetch_metrics() -> dict:
+        # the strip's CPU/GPU page, asked of the hub every METRICS_S — an older hub has no such route
+        from ctxswitch.client.hubclient import HubClient
+        from ctxswitch.common.config import load
+        return HubClient(load()).metrics()
+
     app = DockApp(device=None, board=board, log=log, no_device=a.no_device,
-                  open_device=None if a.no_device else open_device)
+                  open_device=None if a.no_device else open_device, fetch_metrics=fetch_metrics)
     loop = asyncio.new_event_loop()
     closing: list[asyncio.Task] = []
 
