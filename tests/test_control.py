@@ -258,6 +258,22 @@ async def test_the_state_lists_the_numbered_rows_and_counts_a_parent_s_pool_jobs
         assert by_key["laptop/claude/s1"]["host"] == "laptop"
 
 
+async def test_the_state_names_the_hosts_g_picked_and_none_as_automatic(monkeypatch, tmp_path):
+    """`metrics_hosts` is what `G` picked for the CPU/GPU panel, sorted — and [] with none picked, which is the
+    panel's automatic choice. The state carries a copy, so a client holding on to it can't move the board's own."""
+    app = _board(monkeypatch, tmp_path, _rows(2))
+    app.metrics_picked = ["gpu-host", "devbox"]
+    async with app.run_test(size=(70, 30)) as pilot:
+        await pilot.pause(1)
+        st = board_state(app)
+        assert st["metrics_hosts"] == ["devbox", "gpu-host"]
+        picked = app.metrics_picked
+        st["metrics_hosts"].append("laptop")
+        assert picked == ["gpu-host", "devbox"], "the app's own list is never the state's list"
+        app.metrics_picked = []
+        assert board_state(app)["metrics_hosts"] == []        # nothing picked: the panel chooses by itself
+
+
 async def test_a_waiting_or_ended_session_says_so_in_its_row(monkeypatch, tmp_path):
     rows = [_sess("laptop/claude/busy", status="busy"),
             _sess("laptop/claude/wait", status="waiting",

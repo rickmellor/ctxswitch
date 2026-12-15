@@ -200,6 +200,13 @@ def panels_of(app: "CtxApp") -> dict:
     return {"gpu": bool(getattr(app, "metrics_on", False)), "pool": bool(getattr(app, "pool_on", False))}
 
 
+def metrics_hosts_of(app: "CtxApp") -> list[str]:
+    """The hosts `G` picked for the CPU/GPU panel, sorted, as a copy: [] when none is picked, which is the panel's
+    automatic choice. A copy of the app's own list, never that list — the state is handed to clients that would hold
+    on to it."""
+    return sorted(getattr(app, "metrics_picked", None) or [])
+
+
 def board_state(app: "CtxApp") -> dict:
     """The board as state: every real session as a row, in board order, with which one is in the main pane, which is
     highlighted, what modal is up and the choices it offers. A pool-job child isn't a row: it counts in its parent's
@@ -224,7 +231,7 @@ def board_state(app: "CtxApp") -> dict:
                      "selected": key == app.selected, "pool_jobs": kids.get(key, 0)})
     out = {"proto": PROTO, "rows": rows, "slots": slots, "visible_key": app.visible_key,
            "selected_key": app.selected, "modal": modal_of(app), "options": options_of(app),
-           "start": start_of(app), "panels": panels_of(app),
+           "start": start_of(app), "panels": panels_of(app), "metrics_hosts": metrics_hosts_of(app),
            "settings": deck_settings.load_settings(deck_settings.FILE),
            "input_text": input_text_of(app), "input_prompt": input_prompt_of(app)}
     if out["modal"] == "confirm":

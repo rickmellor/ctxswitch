@@ -101,6 +101,7 @@ the reply is sent after the action has run.
   "options": [],
   "start": null,
   "panels": {"gpu": false, "pool": false},
+  "metrics_hosts": ["devbox", "gpu-host"],
   "settings": {"top_row": "pages", "brightness": 60, "animations": true},
   "input_text": null,
   "input_prompt": null
@@ -126,6 +127,8 @@ the reply is sent after the action has run.
 - `panels`: the two panels a key shows and hides — `gpu` is `g`'s CPU/GPU panel (`action_metrics`), `pool` is `P`'s
   local-pool panel (`action_pool_panel`). Both bool, and they follow the key: a client that lights a key while its
   panel is up can ask the board whether it is.
+- `metrics_hosts`: the hosts `G`'s panel picks — sorted host names, `[]` meaning none is picked and the panel chooses
+  by itself.
 - `settings`: the Stream Deck's settings as the settings file has them (defaults filled, values checked), so a client
   can read them without touching the file — `deck_set` is how it changes them. Read off the file each time, so it is
   current even when something else wrote it.
