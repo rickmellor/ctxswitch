@@ -131,6 +131,18 @@ def test_a_posted_sample_carries_its_seats_through_the_get(tmp_path):
     assert h["history"]["llm"] == {"worker1": [219.3]} and h["history"]["llm_total"] == [219.3]
 
 
+# -- the NIC ---------------------------------------------------------------------------------------------------------
+
+def test_a_sample_with_net_keeps_the_rx_and_tx_added_up_and_a_host_without_it_has_no_such_key():
+    m = Metrics()
+    m.put(sample() | {"net": {"rx_bps": 1000.0, "tx_bps": 250.0, "ifaces": ["wlan0"]}})
+    m.put(sample() | {"net": {"rx_bps": 3000.0, "tx_bps": 500.0, "ifaces": ["wlan0", "eth0"]}})
+    m.put(sample(host="laptop", utils=()))                      # an older collector sends no "net" key at all
+    hosts = m.get()["hosts"]
+    assert hosts["gpu-box"]["history"]["net"] == [1250.0, 3500.0]
+    assert "net" not in hosts["laptop"]["history"]
+
+
 # -- the routes ----------------------------------------------------------------------------------------------------
 
 def test_a_posted_sample_comes_back_out_of_the_get(tmp_path):

@@ -1,10 +1,11 @@
 """The board's CPU/GPU panel: what the hosts doing the work last said about their silicon, in words.
 
 Pure rendering — ``panel_text`` takes one host's entry straight out of the hub's GET /v1/metrics body (``latest``,
-``age_s``, ``history``) and says it in two lines plus one per GPU (plus an LLM row and one per LLM seat, for a host
-whose collector scrapes them), nothing wider than the pane, and ``plan_heights`` decides which of several hosts get
-which of the lines the panel is allowed. Beside the hosts the body also carries the rig-wide ``agents`` block — one
-row an account, from the agents' own transcripts — which one host's block shows, once. The collector and the hub's
+``age_s``, ``history``) and says it in two lines plus one per GPU (plus a NET row under the memory, for a host whose
+collector reads its NIC, and an LLM row plus one line per LLM seat for a host that scrapes them), nothing wider than
+the pane, and ``plan_heights`` decides which of several hosts get which of the lines the panel is allowed. Beside the
+hosts the body also carries the rig-wide ``agents`` block — one row an account, from the agents' own transcripts —
+which one host's block shows, once. The collector and the hub's
 side of this are elsewhere; a board on an older hub simply gets an exception and says so.
 
 Unknown values print "—", never a guess. Nothing here assumes a number of GPUs: 10 cards is 10 lines, and the
@@ -239,6 +240,11 @@ def panel_text(host: str, entry: dict, width: int, more: int = 0, cols: tuple[in
                         (f"{mpct:>3.0f}%" if mpct is not None else DASH.rjust(4), vram_style(mpct) if have else "dim"))
     row.append(f" {float(used) / GB:.0f}/{float(total) / GB:.0f}G" if have else f" {DASH}/{DASH}G", style="dim")
     lines.append(row[:width])
+    # the NIC on its own row under the memory, as MEM and the cards' lines are: it is never one a short panel cuts
+    # (it costs no line in ``line_count``, as the memory row costs none), so it goes here rather than into ``more``
+    net = latest.get("net")
+    if isinstance(net, dict):
+        lines.append(_net_line(net, hist.get("net"), _nspark(width), width, len(label)))
 
     # an LLM row and one per seat, between the memory and the cards, when this host's collector lists llm_seats
     llm = latest.get("llm") if isinstance(latest.get("llm"), dict) else {}
@@ -297,6 +303,34 @@ def _llm_line(label: str, stats: dict | None, hist: list | None, nspark: int, wi
             if len(t.plain) <= width:
                 return t
     return Text.assemble(lead, *tail)[:width]
+
+
+def _net_line(net: dict, hist: list | None, nspark: int, width: int, lab_w: int) -> Text:
+    """One NET row: the host's aggregate traffic — its history as a sparkline, then what it is sending and receiving
+    right now, both dim and a fixed 7 wide so the arrows line up with the rows below. A host with no history yet has
+    a flat line, and a NIC the collector couldn't read says only that. As elsewhere, a narrow pane gives ground
+    from the right — a shorter sparkline first, then the two rates — and the line is never wider than the pane."""
+    lead = Text.assemble(("NET".ljust(lab_w), "bold"), " ")
+    tail = Text(f" ↓{_rate(_f(net.get('rx_bps')))} ↑{_rate(_f(net.get('tx_bps')))}", style="dim")
+    for drop in range(2):                                   # the spark shortens first, then the rates go
+        for n in range(nspark, 0, -1):
+            spark = _llm_spark(hist, n, None)               # scaled to this line's own peak, not to any top value
+            t = Text.assemble(lead, spark, *(()) if drop else (" ", tail))
+            if len(t.plain) <= width:
+                return t
+    return Text.assemble(lead)[:width]
+
+
+def _rate(bps: float | None) -> str:
+    """Bytes per second in a fixed 7 columns — "  0.0K/s", "  1.2M/s" — 1 K = 1000 B, as a NIC counts, not GiB; a
+    NIC that reported nothing is a dash in the same width, so the arrows next to it never move."""
+    v = _f(bps)
+    if v is None:
+        return (DASH + "/s").rjust(7)
+    for div, letter in ((1000 ** 3, "G"), (1000 ** 2, "M"), (1000, "K")):     # the widest that still fits
+        if abs(v) >= div:
+            return f"{v / div:>5.1f}{letter}/s"
+    return f"{v:>5.1f}B/s"
 
 
 def _llm_spark(hist: list | None, n: int, top) -> Text:

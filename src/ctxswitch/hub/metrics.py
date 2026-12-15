@@ -9,6 +9,10 @@ An LLM host's sample adds the tokens per second of each of its vLLM seats and th
 CPU and GPU curves — one line per seat, by the name the collector's config gave it. A host that sends no ``llm``
 gets no ``llm`` in its history either, so a board can tell "not an LLM host" from "idle".
 
+A sample may also carry ``net``: the host's network interfaces' aggregate bytes/s in and out, kept the same way as
+the CPU curve — the two added up into one line per sample, and a host whose collector sends no ``net`` gets no
+``net`` in its history either, so a board can tell "no NIC reading" from "idle".
+
 A sample may also carry ``calls``: the agent API replies its host's transcripts finished since that host's previous
 sample (Claude Code under its profile's name, Antigravity as "agy"). Those are the only numbers that say anything
 about a **cloud** model, and one host's transcripts are only part of the rig, so they are kept in one pile for every
@@ -70,6 +74,11 @@ class Metrics:
                 total = llm.get("total")
                 h["hist"].setdefault("llm_total", deque(maxlen=self.keep)).append(
                     _num(total.get("tok_s")) if isinstance(total, dict) else None)
+            net = d.get("net")
+            if isinstance(net, dict):           # the host's NIC: rx + tx as one bytes/s line, a gap when either is
+                rx, tx = _num(net.get("rx_bps")), _num(net.get("tx_bps"))
+                h["hist"].setdefault("net", deque(maxlen=self.keep)).append(
+                    None if rx is None or tx is None else rx + tx)
             for c in d.get("calls") or []:             # rig-wide, in arrival order: one pile for every host
                 rec = _call(c)
                 if rec is not None:
@@ -96,6 +105,8 @@ class Metrics:
                 if "llm" in hist:            # only an LLM host has these keys at all
                     history["llm"] = {n: list(dq) for n, dq in hist["llm"].items()}
                     history["llm_total"] = list(hist["llm_total"])
+                if "net" in hist:            # and only a host whose collector reads the NIC has this one
+                    history["net"] = list(hist["net"])
                 out[name] = {"latest": h["sample"], "age_s": round(max(0.0, now - h["at"]), 3), "history": history}
             body: dict[str, Any] = {"hosts": out}
             rows = agent_rows(list(self._calls), now, since=self.started)   # rig-wide: ?host= filters hosts, never these
