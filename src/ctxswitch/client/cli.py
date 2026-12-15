@@ -13,6 +13,7 @@
   ctx mcp                                an MCP server on stdio (read-only) for agents: sessions, ledgers, search
   ctx tui                                the board (narrow; built for a tmux side pane)
   ctx deck [--brightness 60] [--sock P]  a Stream Deck as buttons for the board (needs the `deck` extra)
+  ctx dock [--sock P] [--no-device]      a Stream Dock N4 Pro as a session picker for the board
   ctx tmux [--width 18%|40]             create/attach the tmux manager: session left, ctx tui right
   ctx shell [--id ID]                   a bash whose commands show on the board (started by n → shell)
   ctx install / uninstall [--claude --pi --collector]   wire this host up (hooks, pi extension, collector unit)
@@ -295,6 +296,12 @@ def cmd_deck(a) -> int:
                       *(["--no-device"] if a.no_device else [])])
 
 
+def cmd_dock(a) -> int:
+    from ctxswitch.client.dock import main as dock_main
+    from ctxswitch.client.deck import sock_path
+    return dock_main(["--sock", str(sock_path(a.sock)), *(["--no-device"] if a.no_device else [])])
+
+
 def cmd_tmux(a) -> int:
     from ctxswitch.client import tmux
     print(tmux.bootstrap(a.width, a.restart, a.as_root))
@@ -366,6 +373,9 @@ def main(argv=None) -> None:
     p.add_argument("--brightness", type=int, default=60, help="key light brightness, 0-100 (default 60)")
     p.add_argument("--sock", default=None, help="the board's control socket (default ~/.local/state/ctxswitch/board.sock)")
     p.add_argument("--no-device", action="store_true", help="no deck attached: print the faces instead of drawing them")
+    p = sub.add_parser("dock", help="a Stream Dock N4 Pro as a session picker for the board"); p.set_defaults(fn=cmd_dock)
+    p.add_argument("--sock", default=None, help="the board's control socket (default ~/.local/state/ctxswitch/board.sock)")
+    p.add_argument("--no-device", action="store_true", help="no dock attached: print the faces instead of drawing them")
     p = sub.add_parser("tmux"); p.set_defaults(fn=cmd_tmux)
     p.add_argument("--width", default=None, help="board width: columns or percent (default: the last one you set with < > or --width, else 60)")
     p.add_argument("--restart", action="store_true", help="restart the board (e.g. after an update); agents keep running")
