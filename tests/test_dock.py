@@ -333,27 +333,49 @@ def test_the_window_never_shows_more_than_there_are():
 # --------------------------------------------------------------------------------------- the layout: faces
 
 
+def top_slots() -> list[int]:
+    """The image slots of the top row's five keys, left to right — the window's five rows go out in this order."""
+    return [dock.dock_slot(i) for i in range(dock.COLS)]
+
+
+def bottom_slots() -> list[int]:
+    """The image slots of the bottom row's five keys, left to right."""
+    return [dock.dock_slot(i) for i in range(dock.STRIP, 2 * dock.COLS)]
+
+
+def blank(face: DockFace) -> bool:
+    """Whether a face says nothing at all: bare background, the board showing through the one key."""
+    return face == DockFace()
+
+
 def test_a_key_shows_its_number_title_dot_and_slot_accent():
+    """Each top-row key wears its row's number, title, status dot and slot-coloured accent, and the row in the main
+    pane wears the white bar — on the slot that key goes to, not on a 0..9 index. The keys past the last row are
+    planned too, as blank faces: a key the plan leaves out would stay on the plastic from the last paint."""
     state = board_state(rows=[row(1, visible=True), row(2, state="waiting"), row(3)])
     lay = DockLayout()
     lay.follow(state)
     faces = lay.plan(state)
+    slots = top_slots()
     for i, r in enumerate(state["rows"]):
-        face = faces[i]
+        face = faces[slots[i]]
         assert face.number == r["n"] and face.lines == (f"session {r['n']}",)
         assert face.dot == DOT[r["state"]]
-        assert face.accent == SLOT_BG[(r["n"] - 1) % 5]
-    assert faces[0].top_bar and not faces[1].top_bar
-    for i in (3, 4):
-        assert faces[i] == DockFace(), "a key with no row should show only the background"
+        assert face.accent == SLOT_BG[(r["n"] - 1) % len(SLOT_BG)]
+    assert faces[slots[0]].top_bar and not faces[1].top_bar
+    for slot in slots[len(state["rows"]):]:
+        assert blank(faces[slot]), "a key with no row should show only the background"
 
 
 def test_the_cursors_key_wears_the_cursor_and_no_others_do():
+    """The dock cursor is one row, so one key wears the cursor and no other does — and it is the slot the cursor's
+    row goes to. With no `t` the clock isn't in hand, so the glow shows whatever the cursor is."""
     state = board_state(rows=many(7), selected_key="laptop/claude/3")
     lay = DockLayout()
     lay.follow(state)
     faces = lay.plan(state)
-    assert [i for i in range(5) if faces[i].cursor] == [2]
+    assert lay.cursor == 3
+    assert [slot for slot in top_slots() if faces[slot].cursor] == [dock.dock_slot(2)]
 
 
 def test_the_strip_shows_the_cursors_row_or_no_board():
@@ -365,12 +387,15 @@ def test_the_strip_shows_the_cursors_row_or_no_board():
     assert lay.strip(None) == DockFace(lines=("no board",), dim=True)
 
 
-def test_a_blank_board_is_no_board_and_no_blank_keys():
+def test_a_blank_board_leaves_the_top_row_blank_but_keeps_the_docks_own_keys():
+    """With no board there are no rows to show, but every slot is still planned — the dock shows all ten keys either
+    way. The top row goes blank; the bottom row still wears the board's commands and the strip says so."""
     lay = DockLayout()
     faces = lay.plan(None)
-    assert sorted(faces) == list(range(2 * dock.COLS))
-    assert all(f == DockFace() for i, f in faces.items() if i != dock.STRIP)
-    assert faces[dock.STRIP].lines == ("no board",)
+    assert sorted(faces) == sorted(top_slots() + bottom_slots() + [slot for _box, slot in dock.strip_boxes()])
+    assert all(blank(faces[slot]) for slot in top_slots()), "a top-row key showed something with no board"
+    assert [faces[slot].lines[0] for slot in bottom_slots()] == list(dock.ACTION_LABELS)
+    assert all(faces[slot].lines == ("no board",) and faces[slot].dim for slot in (1, 2, 3, 4))
 
 
 # --------------------------------------------------------------------------------------- the layout: presses
@@ -409,64 +434,101 @@ def test_a_turn_reported_with_state_zero_moves_the_cursor_and_selects():
     assert lay.on_input(state, parse_report(KEY_UP).code, False, 1.2) == [], "a key's release sends nothing"
 
 
-def test_a_single_knob_press_swaps_the_cursor_row_in_at_once():
-    """One press (0x36) sends `slot` for the cursor's row: no double press, no `select` first. The device never sends
-    the release, and a release would send nothing anyway."""
+def test_a_lit_press_swaps_the_cursor_row_in_at_once():
+    """A press (0x36) with the glow still up sends `slot` for the row the knob points at: the turn is what moved the
+    cursor and lit the glow, so the press acts on it. The device never sends the release, and a release would send
+    nothing anyway."""
     lay = DockLayout()
     state = board_state(rows=many(5), selected_key="laptop/claude/2")
     lay.follow(state)
     assert lay.cursor == 2
-    assert lay.on_input(state, 0x36, True, 10.0) == [{"cmd": "slot", "n": 2}]
-    assert lay.on_input(state, 0x36, False, 10.1) == [], "the device's release must not fire again"
+    lay.on_input(state, 0x71, True, 10.0)                     # one detent: the cursor walks on, the glow lights
+    assert lay.cursor == 3 and lay.on_input(state, 0x36, True, 10.1) == [{"cmd": "slot", "n": 3}]
+    assert lay.on_input(state, 0x36, False, 10.2) == [], "the device's release must not fire again"
 
 
-def test_every_press_swaps_its_own_cursor_row_no_double_window():
-    """There is no DOUBLE_S any more: each press sends `slot` for wherever the cursor points when it lands, turning
-    between presses moves the cursor, and no time window changes what a press sends."""
+def test_a_press_swaps_its_own_cursor_row_whenever_it_comes():
+    """No time window changes what a press sends, and no press is remembered: each one sends `slot` for wherever the
+    cursor points when it lands — a detent between them or a long gap alike. Once the glow has gone out the press
+    stops acting and moves the knob to the other row, and the one after that — lit again by its own touch — acts
+    there."""
     lay = DockLayout()
     state = board_state(rows=many(5))
-    assert lay.on_input(state, 0x36, True, 10.0) == [{"cmd": "slot", "n": 1}]
-    lay.on_input(state, 0x71, True, 10.05)                    # one detent right: the cursor walks to row 2
-    assert lay.cursor == 2
-    assert lay.on_input(state, 0x36, True, 10.1) == [{"cmd": "slot", "n": 2}]   # no window: the same slot as a fast pair
+    assert lay.on_input(state, 0x71, True, 10.0) == [{"cmd": "select", "n": 2}]    # a turn lights the glow, row 2
+    assert lay.on_input(state, 0x36, True, 10.1) == [{"cmd": "slot", "n": 2}]
+    lay.on_input(state, 0x71, True, 10.2)                     # one detent right: the cursor walks to row 3
+    assert lay.on_input(state, 0x36, True, 10.3) == [{"cmd": "slot", "n": 3}]      # no window: the same as a fast pair
     lay.on_input(state, 0x71, True, 20.0)
-    assert lay.on_input(state, 0x36, True, 20.0) == [{"cmd": "slot", "n": 3}]   # far apart: the same slot again
+    assert lay.on_input(state, 0x36, True, 20.1) == [{"cmd": "slot", "n": 4}]      # far apart: the same again
+    assert lay.on_input(state, 0x36, True, 30.0) == [], \
+        "the glow had gone out after CURSOR_SHOW_S: that press must move the knob over, not act"
+    assert lay.row == dock.ACTIONS_ROW
+    assert lay.on_input(state, 0x36, True, 30.1) == [{"cmd": dock.ACTION_CMDS[0]}], \
+        "a press lit by its own touch must act on the row the knob now points at"
 
 
-def test_a_press_after_the_double_window_is_another_select():
-    """The old double-press behaviour, as it must no longer behave: a second press — whenever it comes — swaps the
-    cursor's row again, never a remembered first press's row and never a `select`."""
+def test_a_press_with_the_glow_out_moves_the_knob_to_the_other_row():
+    """The knob always points at one of the two rows. A press with the glow gone sends nothing at all and turns the
+    knob over, lighting the glow on the row it lands on; a press with the glow up acts on that row and leaves the knob
+    where it is."""
     lay = DockLayout()
-    state = board_state(rows=many(5))
-    assert lay.on_input(state, 0x36, True, 10.0) == [{"cmd": "slot", "n": 1}]
-    lay.turn(2, state)                                        # the cursor walks away from the first press's row
-    assert lay.on_input(state, 0x36, True, 10.3) == [{"cmd": "slot", "n": 3}], \
-        "a press must swap the cursor's row where it stands, not a remembered one"
-    assert lay.cursor == 3
-    assert lay.on_input(state, 0x36, True, 10.6) == [{"cmd": "slot", "n": 3}]
+    state = board_state(rows=many(5), selected_key="laptop/claude/1")
+    lay.follow(state)
+    assert lay.row == dock.SESSIONS
+    assert lay.on_input(state, 0x36, True, 0.0) == [], "the press with no glow up must send nothing"
+    assert lay.row == dock.ACTIONS_ROW, "the press must have moved the knob over to the actions row"
+    assert lay.on_input(state, 0x71, True, 1.0) == [], "a turn on the actions row sends the board nothing at all"
+    assert [s for s, f in lay.plan(state, 1.1).items() if f.cursor] == [bottom_slots()[1]], \
+        "the glow must be on the action the knob walked to, on the row it points at"
+    assert lay.on_input(state, 0x36, True, 1.1) == [{"cmd": dock.ACTION_CMDS[lay.action_cursor]}], \
+        "a lit press must act there"
+    assert lay.row == dock.ACTIONS_ROW, "acting must leave the knob on the row it acted on"
+    assert lay.on_input(state, 0x36, True, 50.0) == [], "and with the glow out again, the knob moves back over"
+    assert lay.row == dock.SESSIONS and lay.cursor == 1, "coming back must leave the sessions' own cursor alone"
 
 
 def test_the_glow_shows_only_for_cursor_show_s_after_the_knob_was_touched():
     """The cursor's glow hides the key's own status, so it shows only for CURSOR_SHOW_S after the knob was last turned
-    or pressed. `plan` with an injected `t` marks the cursor face only while t < cursor_until; with no `t` it always
-    shows. Each touch of the knob — turn or press — starts the window over."""
+    or pressed, and only on the row the knob points at. `plan` with an injected `t` marks that one face only while
+    t < cursor_until; with no `t` it always shows. Each touch of the knob — turn or press — starts the window over."""
     lay = DockLayout()
-    state = board_state(rows=many(5), selected_key=None)     # row 1 highlighted: the follow puts the cursor on it
+    state = board_state(rows=many(5), selected_key=None)     # nothing highlighted: the follow leaves the cursor on 1
     lay.follow(state)
     assert lay.on_input(state, 0x71, True, 10.0) == [{"cmd": "select", "n": 2}]   # cursor on row 2
-    assert lay.plan(state, 12.9)[1].cursor, "the glow went out before CURSOR_SHOW_S was up"
-    assert not lay.plan(state, 13.0)[1].cursor, "the glow outlasted CURSOR_SHOW_S"
-    assert lay.plan(state)[1].cursor, "with no t the glow must always show"
-    lay.on_input(state, 0x36, True, 20.0)                     # a press restarts the window
-    assert lay.plan(state, 22.9)[1].cursor and not lay.plan(state, 23.0)[1].cursor
-    lay.on_input(state, 0x71, True, 30.0)                    # a turn restarts it too
-    assert lay.plan(state, 32.9)[2].cursor, "the glow went out before the turn's CURSOR_SHOW_S was up"
-    assert not lay.plan(state, 33.0)[2].cursor
+    slot = dock.dock_slot(lay.cursor - 1)                   # …so its key is one along the top row from the first
+    assert lay.plan(state, 12.9)[slot].cursor, "the glow went out before CURSOR_SHOW_S was up"
+    assert not lay.plan(state, 13.0)[slot].cursor, "the glow outlasted CURSOR_SHOW_S"
+    assert lay.plan(state)[slot].cursor, "with no t the glow must always show"
+    assert lay.on_input(state, 0x36, True, 11.5) == [{"cmd": "slot", "n": 2}]     # a lit press, still the same row
+    assert lay.plan(state, 14.4)[slot].cursor and not lay.plan(state, 14.5)[slot].cursor, \
+        "a press must start the window over, from where it landed"
+    assert lay.on_input(state, 0x71, True, 20.0) == [{"cmd": "select", "n": 3}]   # a turn restarts it too
+    walked = dock.dock_slot(lay.cursor - 1)                  # …and the cursor walked on, so a different key glows
+    assert lay.plan(state, 22.9)[walked].cursor, "the glow went out before the turn's CURSOR_SHOW_S was up"
+    assert not lay.plan(state, 23.0)[walked].cursor
     fresh = board_state(rows=many(5), selected_key="laptop/claude/3")   # a second layout, its board on row 3
     lay2 = DockLayout()
     lay2.follow(fresh)
-    assert not lay2.plan(fresh, 0.0)[2].cursor, "a cursor the knob never touched must not glow"
-    assert lay2.plan(fresh)[2].cursor, "with no t the glow must always show, even before any touch"
+    assert not lay2.plan(fresh, 0.0)[dock.dock_slot(2)].cursor, "a cursor the knob never touched must not glow"
+    assert lay2.plan(fresh)[dock.dock_slot(2)].cursor, "with no t the glow must always show, even before any touch"
+
+
+def test_the_glow_is_on_the_row_the_knob_points_at_and_nowhere_else():
+    """The knob points at one of the two rows, and only that row's pointed-at key wears the glow: while it is on the
+    sessions row the cursor's key does and the actions' don't, and after the knob moves over it is the other way
+    round. Once the glow's time is up, no key wears it on either row."""
+    lay = DockLayout()
+    state = board_state(rows=many(5), selected_key="laptop/claude/1")
+    lay.follow(state)
+    assert lay.on_input(state, 0x71, True, 0.0) == [{"cmd": "select", "n": 2}]
+    assert [s for s, f in lay.plan(state, 1.0).items() if f.cursor] == [dock.dock_slot(1)]
+    lay.on_input(state, 0x36, True, 10.0)                     # the glow out: this press moves the knob over
+    assert lay.row == dock.ACTIONS_ROW
+    assert [s for s, f in lay.plan(state, 10.1).items() if f.cursor] == [dock.dock_slot(dock.STRIP)], \
+        "the glow stayed on the row the knob has left"
+    assert not lay.plan(state, 10.1)[dock.dock_slot(1)].cursor, "the sessions' cursor still wore the glow"
+    assert not any(f.cursor for f in lay.plan(state, 10.0 + dock.CURSOR_SHOW_S).values()), \
+        "the glow outlasted CURSOR_SHOW_S"
 
 
 def test_follow_does_not_snap_back_a_turn_when_the_same_state_is_pushed_again():
@@ -590,26 +652,34 @@ class FakeDevice:
 
 
 async def test_the_first_paint_sends_every_key_and_one_stp():
+    """Every slot is painted on the first pass, whether or not there is a board behind it: the dock shows all ten keys
+    and all four strip zones either way, and one the first paint leaves out keeps whatever the last process put there.
+    One STP closes the batch."""
     dev, board = FakeDevice(), FakeBoard(board_state(rows=many(3)))
     app = DockApp(device=dev, board=board, heartbeat_s=0, log=lambda m: None)
     try:
         painted = app.refresh(board.state)
-        assert painted == 3, f"the first paint sent {painted} faces"          # the window's keys, plus the strip
-        assert dev.flushes == 1 and dev.writes == 3 + 4 + 1, dev.log          # one STP closes the batch
-        assert sorted(dev.images) == [1, 2, 3, 4, 11, 12, 13]                # the strip's zones and the window's keys
+        every = sorted(top_slots() + bottom_slots() + [slot for _box, slot in dock.strip_boxes()])
+        assert painted == len(every) == 14, f"the first paint sent {painted} faces, not the dock's {len(every)}"
+        assert dev.flushes == 1 and dev.writes == 14 + 1, dev.log             # one STP closes the batch
+        assert sorted(dev.images) == every
     finally:
         await app.stop()
 
 
 async def test_a_change_to_one_row_repaints_only_that_row():
+    """A pushed state repaints only the slots whose face changed — and a slot that did not change is not sent again,
+    so a rename on one row is one image and one STP, not the dock's whole face."""
     state = board_state(rows=many(3))
     dev, board = FakeDevice(), FakeBoard(state)
     app = DockApp(device=dev, board=board, heartbeat_s=0, log=lambda m: None)
     try:
-        app.refresh(state)
+        app.start()
+        assert len(dev.images) == 14, dev.log
         dev.log.clear()
         board.cb(board_state(rows=[row(1), row(2, title="renamed"), row(3)]))
-        assert dev.flushes == 1 and len(dev.images) == 1, f"one row changed but {len(dev.images)} keys were painted"
+        assert [w[1] for w in dev.log if w[0] == "BAT"] == [dock.dock_slot(1)], dev.log    # one image, the row renamed
+        assert dev.log.count(("STP",)) == 1 and len(dev.log) == 2, dev.log                 # and one STP to show it
         dev.log.clear()
         board.cb(board_state(rows=[row(1), row(2, title="renamed"), row(3)]))
         assert dev.log == [], "the same state painted again"
@@ -633,17 +703,18 @@ async def test_a_heartbeat_writes_connect_and_never_lands_inside_an_image():
 
 
 async def test_a_press_becomes_a_request_and_moves_the_cursor():
+    """A turn is `select` for the row it walked to — that is how turning looks at each session on the board — and the
+    press that follows, still within CURSOR_SHOW_S, is `slot` for the same row: one turn, one press, the cursor moved
+    and its row swapped in. A release does neither."""
     state = board_state(rows=many(6), selected_key="laptop/claude/1")
     dev, board = FakeDevice(), FakeBoard(state)
     app = DockApp(device=dev, board=board, heartbeat_s=0, clock=lambda: 100.0, log=lambda m: None)
     try:
         app.refresh(state)
         app._handle(parse_report(KNOB_RIGHT))
-        assert board.seen == [] and app.layout.cursor == 2
+        assert board.seen == [{"cmd": "select", "n": 2}] and app.layout.cursor == 2
         app._handle(parse_report(KNOB_PRESS))
-        assert board.seen == [{"cmd": "select", "n": 2}]
-        app._handle(parse_report(KNOB_PRESS))
-        assert board.seen == [{"cmd": "select", "n": 2}, {"cmd": "slot", "n": 2}]
+        assert board.seen == [{"cmd": "select", "n": 2}, {"cmd": "slot", "n": 2}], board.seen
         dev.log.clear()
         app._handle(parse_report(KEY_UP))
         assert board.seen[-1] == {"cmd": "slot", "n": 2} and dev.log == [], "a release did something"
@@ -662,7 +733,8 @@ async def test_loss_then_return_reinits_and_repaints():
                   log=lambda m: None)
     try:
         app.start()
-        assert app.device is gone and gone.flushes == 1 and len(gone.images) == 9, gone.log   # 4 keys + 5 strip zones
+        every = sorted(top_slots() + bottom_slots() + [slot for _box, slot in dock.strip_boxes()])
+        assert app.device is gone and gone.flushes == 1 and sorted(gone.images) == every, gone.log
         gone.fail_after = 0                              # …then the handle dies under the next thing that writes to it
         app.press(0x01)                                 # a top-row key: it swaps its row in and repaints first, so the
         assert app.device is None and gone.closed       # repaint is the write that finds the handle gone
@@ -670,7 +742,7 @@ async def test_loss_then_return_reinits_and_repaints():
         assert app.device is dev and not dev.closed
         assert ("init",) in dev.log, dev.log
         assert dev.flushes == 1
-        assert [w[1] for w in dev.log if w[0] == "BAT"] == [11, 12, 13, 14, 15, 1, 2, 3, 4], dev.log
+        assert sorted(w[1] for w in dev.log if w[0] == "BAT") == every, dev.log
         assert dev.log.count(("STP",)) == 1, dev.log       # every slot again, not only the ones that changed — the
                                                            # plastic shows what the last process painted — in one batch
         assert app.faces, "a returning dock was not repainted from the state held"
