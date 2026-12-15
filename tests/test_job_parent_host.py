@@ -21,7 +21,7 @@ def test_a_ledger_parent_host_rides_along(tmp_path):
 
 def test_a_bad_parent_host_is_dropped(tmp_path):
     """The host id becomes part of a session key: anything that isn't host-key-safe text is ignored."""
-    for i, bad in enumerate(("lap top", 5, "", None, "../x", "pi/evil", "x" * 65)):
+    for i, bad in enumerate(("lap top", 5, "", None, "../x", "pi/evil", "x" * 65, "laptop\n")):
         p = ledger(tmp_path / f"ledger{i}.jsonl", dict(START, sid=f"S{i}", job=f"J{i}", ts=iso(T0), parent_host=bad))
         got = Jobs(p).for_session(f"S{i}")
         assert "parent_host" not in got and got["parent_session"] == "P", bad

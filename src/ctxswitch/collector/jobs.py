@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-PARENT_HOST_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")   # a host id is part of a session key: only host-key-safe text
+PARENT_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")   # a host id is part of a session key: only host-key-safe text
 
 LEDGER = Path(os.environ.get("CTXSWITCH_SAINT_LEDGER") or "~/.claude/saint-agent-ledger.jsonl").expanduser()
 FALLBACK_SLACK_S = 300          # an old end line without a sid: how far before the job ended a transcript may start
@@ -125,7 +125,7 @@ class Jobs:
         if ph in PARENT_HARNESSES:                      # it becomes part of a session key: only a harness we know
             out["parent_harness"] = ph
         ph_host = rec.get("parent_host")
-        if isinstance(ph_host, str) and PARENT_HOST_RE.match(ph_host):    # it becomes part of a session key: anything else is ignored
+        if isinstance(ph_host, str) and PARENT_HOST_RE.fullmatch(ph_host):    # it becomes part of a session key: anything else is ignored
             out["parent_host"] = ph_host
         return out
 
