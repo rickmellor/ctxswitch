@@ -649,7 +649,8 @@ class NetSampler:
         counters = _net_dev(self.proc)
         if not counters:
             return {}
-        real = {n for n in counters if (self.sys / "class" / "net" / n / "device").is_dir()}
+        # a device/ entry is a NIC — except WSL's loopback0, which is one on the VM bus: the skip names hold either way
+        real = {n for n in counters if (self.sys / "class" / "net" / n / "device").is_dir() and not _is_plumbing(n)}
         return {n: v for n, v in counters.items() if (n in real if real else not _is_plumbing(n))}
 
 

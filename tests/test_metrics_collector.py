@@ -889,3 +889,9 @@ def test_where_no_interface_has_a_device_the_container_names_are_the_only_ones_d
     clk.t = 2.0
     assert s.sample() == {"rx_bps": 500.0, "tx_bps": 1000.0, "ifaces": ["eth0"]}
     assert M.NetSampler(tmp_path / "no-proc", sys, clk).sample() == {"rx_bps": None, "tx_bps": None, "ifaces": []}
+
+
+def test_wsl_s_loopback0_is_skipped_even_with_a_device_entry(tmp_path):
+    """WSL puts loopback0 on the VM bus, so it has a device/ entry just as eth0 does: the skip names still hold."""
+    proc, sys = net_tree(tmp_path, [("eth0", 1, 1), ("loopback0", 1, 1)], devices=("eth0", "loopback0"))
+    assert M.NetSampler(proc, sys, _Clock()).sample()["ifaces"] == ["eth0"]
