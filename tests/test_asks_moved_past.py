@@ -32,7 +32,7 @@ def _store(tmp_path, later_turns):
 
 
 def test_a_later_prompt_takes_the_question_off_open_and_attention(tmp_path):
-    store = _store(tmp_path, [_turn(1, "actually, use spaces", "noted", t=T1, origin="peer")])
+    store = _store(tmp_path, [_turn(1, "actually, use spaces", "noted", t=T1, origin="human")])
     row = store.session(KEY)
     assert row["open_asks"] == []
     assert store.attention() == []

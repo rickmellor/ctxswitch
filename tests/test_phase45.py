@@ -117,7 +117,8 @@ def test_attention_drops_an_ask_the_session_moved_past(tmp_path):
     store.upsert_turns(KEY, [_turn(3, "carry on", Q, t=T1, asks=[_ask("3:plain", Q)])], None)
     assert [i["ref"] for i in store.attention()] == ["3:plain"]
     store.upsert_turns(KEY, [_turn(4, WRAP + "go on", "ok", t=T1, origin="peer")], None)
-    assert [i["item"] for i in store.attention()] == ["idle"]          # a peer's message moves it on too
+    assert [i.get("ref") for i in store.attention()] == ["3:plain"], \
+        "a peer's message is not the operator's: the question still waits for them"
 
 
 def test_reply_target_says_why_not():

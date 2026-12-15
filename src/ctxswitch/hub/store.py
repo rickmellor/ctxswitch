@@ -123,11 +123,12 @@ MISPLACE_STATES = ("kept", "moved", "resent", "dropped")         # what the oper
 
 TOKEN_TYPES = ("input", "output", "cache_read", "cache_creation")        # every usage dict has all four ints
 
-# SQL: this ask has moved past — a later turn of the same session carries a prompt (yours or a peer's, not a command
-# wrapper or task notice), so the session went on without answering it. Written against the asks alias ``a``.
+# SQL: this ask has moved past — a later turn of the same session carries a prompt of the operator's own (not a
+# peer's or a tool's message, which never answers the operator's question, nor a command wrapper or task notice), so
+# they went on without answering it. Written against the asks alias ``a``.
 MOVED_PAST_SQL = (
     "NOT EXISTS (SELECT 1 FROM turns t WHERE t.key=a.key AND t.idx>a.turn_idx "
-    "AND json_extract(t.data,'$.user_origin') IN ('human','peer') "
+    "AND json_extract(t.data,'$.user_origin')='human' "
     "AND substr(ltrim(coalesce(json_extract(t.data,'$.user_text'),'')),1,1) NOT IN ('','<'))"
 )
 
