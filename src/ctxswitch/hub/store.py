@@ -123,6 +123,14 @@ MISPLACE_STATES = ("kept", "moved", "resent", "dropped")         # what the oper
 
 TOKEN_TYPES = ("input", "output", "cache_read", "cache_creation")        # every usage dict has all four ints
 
+# SQL: this ask has moved past — a later turn of the same session carries a prompt (yours or a peer's, not a command
+# wrapper or task notice), so the session went on without answering it. Written against the asks alias ``a``.
+MOVED_PAST_SQL = (
+    "NOT EXISTS (SELECT 1 FROM turns t WHERE t.key=a.key AND t.idx>a.turn_idx "
+    "AND json_extract(t.data,'$.user_origin') IN ('human','peer') "
+    "AND substr(ltrim(coalesce(json_extract(t.data,'$.user_text'),'')),1,1) NOT IN ('','<'))"
+)
+
 
 def _open_msg(alias: str) -> str:
     """SQL: this message is still open — queued, or sent and not yet past the stale valve (``?``: the cutoff,
@@ -931,7 +939,9 @@ class Store:
         last = self.db.execute("SELECT data FROM turns WHERE key=? ORDER BY idx DESC LIMIT 1", (d["key"],)).fetchone()
         d["last_turn"] = json.loads(last[0]) if last else None
         d["turn_count"] = self.db.execute("SELECT COUNT(*) FROM turns WHERE key=?", (d["key"],)).fetchone()[0]
-        d["open_asks"] = [dict(a) for a in self.db.execute("SELECT * FROM asks WHERE key=? AND answered=0 ORDER BY asked_at", (d["key"],))]
+        # a question the session has moved past is not offered as open (it stays in ``asks``, the full history)
+        d["open_asks"] = [dict(a) for a in self.db.execute(
+            f"SELECT * FROM asks a WHERE a.key=? AND a.answered=0 AND {MOVED_PAST_SQL} ORDER BY a.asked_at", (d["key"],))]
         d["workstream"] = workstream_of(d)
         # since you last looked: exchanges that ended after your last view (None = never viewed, so no baseline)
         d["unseen"], d["seen_through"] = None, None
@@ -1037,11 +1047,8 @@ class Store:
         """Open asks on sessions that are not ended (and not moved past), plus idle live sessions, oldest wait first."""
         q = ("SELECT a.*, s.host_id, s.harness, s.title, s.live_status, s.status_since FROM asks a JOIN sessions s ON s.key=a.key "
              "WHERE a.answered=0 AND s.live_status!='ended' AND s.ended=0 AND s.harness!='shell' "     # a bash asks nothing
-             # a later prompt (yours or a peer's, not a command wrapper or task notice) means it moved on: a dialog
-             # left open when the session was killed and resumed never gets an answer in the transcript
-             "AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.key=a.key AND t.idx>a.turn_idx "
-             "AND json_extract(t.data,'$.user_origin') IN ('human','peer') "
-             "AND substr(ltrim(coalesce(json_extract(t.data,'$.user_text'),'')),1,1) NOT IN ('','<'))")
+             "AND " + MOVED_PAST_SQL)            # a later prompt means it moved on: a dialog left open when the
+             # session was killed and resumed never gets an answer in the transcript
         args: list[Any] = []
         if host:
             q += " AND s.host_id=?"; args.append(host)
