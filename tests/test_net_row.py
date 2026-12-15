@@ -46,13 +46,15 @@ def test_the_net_row_sits_under_the_memory_and_above_the_llm_row_with_both_rates
 def test_a_host_whose_collector_reads_no_nic_says_exactly_what_it_said_before():
     before, blind = lines(_sample()), lines(entry(rx=None, tx=None, hist=[]))
     assert not any(ln.startswith("NET") for ln in before)
-    assert blind[3].rstrip().endswith("↓    —/s ↑    —/s") and blind[3].count("—") == 2, blind[3]
+    assert blind[3].rstrip().endswith("↓     —/s ↑     —/s") and blind[3].count("—") == 2, blind[3]
     assert blind[3].count("▁") == 9 and line_count(entry(rx=None, tx=None)) == line_count(_sample(gpus=[])) == 0
     # ... and with two cards in a panel one line too short for them, the NET row is still the one that stays
-    roomy = hosts_text({"gpu-host": entry(cards=2)}, ["gpu-host"], WIDTH, 13).plain.splitlines()
+    # (the panel's room is height // 2 - 1 lines, and the NET row is one of them: it never runs past it)
+    roomy = hosts_text({"gpu-host": entry(cards=2)}, ["gpu-host"], WIDTH, 15).plain.splitlines()
     assert sum(1 for ln in roomy if ln.startswith("#")) == 2 and any(ln.startswith("NET") for ln in roomy)
-    tight = hosts_text({"gpu-host": entry(cards=2)}, ["gpu-host"], WIDTH, 11).plain.splitlines()
-    assert len(tight) == 5 and any(ln.startswith("NET") for ln in tight), tight      # neither card fits
+    assert len(roomy) <= 15 // 2 - 1, roomy
+    tight = hosts_text({"gpu-host": entry(cards=2)}, ["gpu-host"], WIDTH, 13).plain.splitlines()
+    assert len(tight) == 5 == 13 // 2 - 1 and any(ln.startswith("NET") for ln in tight), tight   # neither card fits
     assert any(ln.startswith("+2 more GPUs") for ln in tight), tight
 
 
@@ -65,3 +67,13 @@ def test_the_net_row_fits_every_pane_and_a_narrow_one_gives_up_its_history_first
         assert len(net) == 1 and "↓  1.5K/s" in net[0] and "↑125.0K/s" in net[0], (w, net)
     run = lambda w: len("".join(c for c in lines(e, w)[3] if c in SPARK))                    # noqa: E731
     assert run(41) < run(62) < run(100) == 12, (run(41), run(62), run(100))
+
+def test_a_rate_and_its_dash_are_the_same_width_and_a_net_host_keeps_one_more_line():
+    """The arrows never move: a number and the dash for a NIC that said nothing are both 8 wide. And the NET row is
+    one of the lines a host always keeps — so a host with it costs one more fixed line than one without, and the
+    height plan leaves one line less for its cards rather than running past the panel."""
+    from ctxswitch.client.tui import metrics_panel as mp
+    assert {len(mp._rate(v)) for v in (None, 0.0, 999.0, 1_234.0, 12_345_678.0, 9.9e9)} == {8}
+    with_net, without = {"latest": {"net": {"rx_bps": 1.0, "tx_bps": 1.0}}}, {"latest": {}}
+    assert (mp.fixed_lines(with_net), mp.fixed_lines(without)) == (4, 3)
+    assert mp.plan_heights([10], 20, [4]) == ([4], 0) and mp.plan_heights([10], 20) == ([5], 0)   # 9 lines, less a "+N more"

@@ -240,8 +240,8 @@ def panel_text(host: str, entry: dict, width: int, more: int = 0, cols: tuple[in
                         (f"{mpct:>3.0f}%" if mpct is not None else DASH.rjust(4), vram_style(mpct) if have else "dim"))
     row.append(f" {float(used) / GB:.0f}/{float(total) / GB:.0f}G" if have else f" {DASH}/{DASH}G", style="dim")
     lines.append(row[:width])
-    # the NIC on its own row under the memory, as MEM and the cards' lines are: it is never one a short panel cuts
-    # (it costs no line in ``line_count``, as the memory row costs none), so it goes here rather than into ``more``
+    # the NIC on its own row under the memory: one of the lines a shown host always keeps (``fixed_lines``), as MEM
+    # is, so a short panel never cuts it and ``line_count`` doesn't count it
     net = latest.get("net")
     if isinstance(net, dict):
         lines.append(_net_line(net, hist.get("net"), _nspark(width), width, len(label)))
@@ -307,7 +307,7 @@ def _llm_line(label: str, stats: dict | None, hist: list | None, nspark: int, wi
 
 def _net_line(net: dict, hist: list | None, nspark: int, width: int, lab_w: int) -> Text:
     """One NET row: the host's aggregate traffic — its history as a sparkline, then what it is sending and receiving
-    right now, both dim and a fixed 7 wide so the arrows line up with the rows below. A host with no history yet has
+    right now, both dim and a fixed 8 wide so the arrows line up with the rows below. A host with no history yet has
     a flat line, and a NIC the collector couldn't read says only that. As elsewhere, a narrow pane gives ground
     from the right — a shorter sparkline first, then the two rates — and the line is never wider than the pane."""
     lead = Text.assemble(("NET".ljust(lab_w), "bold"), " ")
@@ -322,11 +322,11 @@ def _net_line(net: dict, hist: list | None, nspark: int, width: int, lab_w: int)
 
 
 def _rate(bps: float | None) -> str:
-    """Bytes per second in a fixed 7 columns — "  0.0K/s", "  1.2M/s" — 1 K = 1000 B, as a NIC counts, not GiB; a
+    """Bytes per second in a fixed 8 columns — "  0.0K/s", "  1.2M/s" — 1 K = 1000 B, as a NIC counts, not GiB; a
     NIC that reported nothing is a dash in the same width, so the arrows next to it never move."""
     v = _f(bps)
     if v is None:
-        return (DASH + "/s").rjust(7)
+        return (DASH + "/s").rjust(8)
     for div, letter in ((1000 ** 3, "G"), (1000 ** 2, "M"), (1000, "K")):     # the widest that still fits
         if abs(v) >= div:
             return f"{v / div:>5.1f}{letter}/s"
@@ -396,7 +396,7 @@ def fits_height(entry: dict, height: int) -> tuple[int, int]:
     """How many of one host's GPU and LLM lines fit in a panel on a board ``height`` lines tall, and how many that
     leaves out — :func:`plan_heights` for the single-host case, which is what a board that picked no hosts shows."""
     n = line_count(entry)
-    per, _ = plan_heights([n], height)
+    per, _ = plan_heights([n], height, [fixed_lines(entry)])
     shown = per[0] if per and per[0] is not None else 0
     return shown, n - shown
 
@@ -436,7 +436,13 @@ def line_count(entry: dict) -> int:
 FIXED = 3                                       # lines every shown host keeps: title, CPU, MEM
 
 
-def plan_heights(counts: list[int], height: int) -> tuple[list[int | None], int]:
+def fixed_lines(entry: dict) -> int:
+    """The lines a shown host always keeps: title, CPU and MEM, plus NET when its collector reads the NIC (an older
+    one sends no "net" and gets no row)."""
+    return FIXED + (1 if isinstance(((entry or {}).get("latest") or {}).get("net"), dict) else 0)
+
+
+def plan_heights(counts: list[int], height: int, fixed: list[int] | None = None) -> tuple[list[int | None], int]:
     """Which of several stacked hosts get which of the lines a panel on a board ``height`` lines tall may take.
 
     ``counts`` is one entry per host, in sorted order, holding what :func:`line_count` says of it — card lines plus
@@ -452,15 +458,19 @@ def plan_heights(counts: list[int], height: int) -> tuple[list[int | None], int]
     Nothing the answer promises can exceed it.
     """
     counts = [int(c) if isinstance(c, (int, float)) else 0 for c in (counts or [])]
+    fixed = list(fixed) if fixed else [FIXED] * len(counts)       # per host: title, CPU, MEM (+ NET), see fixed_lines
     room = max(0, (height or 0) // 2 - 1)
-    for keep in range(min(len(counts), room // FIXED), -1, -1):    # hosts whose title, CPU and MEM fit
+    fit = 0
+    while fit < len(counts) and sum(fixed[:fit + 1]) <= room:
+        fit += 1
+    for keep in range(fit, -1, -1):                                # hosts whose fixed lines fit
         per = [0] * keep
-        used = FIXED * keep
+        used = sum(fixed[:keep])
         for i in range(keep):                                      # the cards, host by host, sorted
             take = min(counts[i], max(0, room - used))
             per[i], used = take, used + take
         def total() -> int:                                        # every line the panel would hold, "+N more" ones too
-            return (FIXED * keep + sum(per) + sum(1 for i in range(keep) if per[i] < counts[i])
+            return (sum(fixed[:keep]) + sum(per) + sum(1 for i in range(keep) if per[i] < counts[i])
                     + (1 if len(counts) > keep else 0))
         while total() > room and any(per):                         # a "+N more GPUs" line costs a line too
             j = max(i for i in range(keep) if per[i])
@@ -494,7 +504,7 @@ def hosts_text(hosts: dict, chosen: list[str], width: int, height: int,
     counts = [line_count(hosts.get(n) or {}) + (len(rows) if n == carrier else 0) for n in names]
     every = [label_cols(((hosts.get(n) or {}).get("latest") or {}).get("gpus") or [], width) for n in names]
     cols = (max((c[0] for c in every), default=0), max((c[1] for c in every), default=0))   # one column, all hosts     # a host the hub never heard of counts no cards:
-    plan, more_hosts = plan_heights(counts, height)             # its one dim line is cheaper than a block of them
+    plan, more_hosts = plan_heights(counts, height, [fixed_lines(hosts.get(n) or {}) for n in names])             # its one dim line is cheaper than a block of them
     parts = []
     for name, shown, count in zip(names, plan, counts):
         if shown is None:
