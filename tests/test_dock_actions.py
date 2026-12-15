@@ -301,13 +301,14 @@ async def test_the_glow_going_out_repaints_the_key_it_was_on():
         app.refresh(state)                                        # the first paint, and the app holds the state
         board.subscribe(app._state)
         dev.log.clear()
-        app._handle(parse_report(KNOB_RIGHT))                   # the sessions cursor at row 2, glow up
-        assert [(w[0], w[1]) for w in dev.log if w[0] == "BAT"] == [("BAT", 13)], dev.log
+        app._handle(parse_report(KNOB_RIGHT))                   # the sessions cursor at row 2, glow up — and the
+        # strip turns from the metrics page to the cursor's session, so its four zones (slots 1..4) go out too
+        assert [(w[0], w[1]) for w in dev.log if w[0] == "BAT"] == [("BAT", z) for z in (1, 2, 3, 4, 13)], dev.log
         assert dev.log.count(("STP",)) == 1
         dev.log.clear()
         app.clock = lambda: 100.0 + CURSOR_SHOW_S + 1.0          # its time is up: the glow must go
-        app._paint()
-        assert [(w[0], w[1]) for w in dev.log if w[0] == "BAT"] == [("BAT", 13)], dev.log
+        app._paint()                                              # …and the strip goes back to the metrics page
+        assert [(w[0], w[1]) for w in dev.log if w[0] == "BAT"] == [("BAT", z) for z in (1, 2, 3, 4, 13)], dev.log
         assert dev.log.count(("STP",)) == 1
         dev.log.clear()
         app._paint()

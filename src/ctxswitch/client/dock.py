@@ -1129,7 +1129,10 @@ class DockApp:
             except Exception as e:                              # noqa: BLE001 - a hub that is down is a None body
                 err = str(e) or e.__class__.__name__
             if self.loop is not None:
-                self.loop.call_soon_threadsafe(self._metrics_hand, body, err)
+                try:
+                    self.loop.call_soon_threadsafe(self._metrics_hand, body, err)
+                except RuntimeError:                            # the loop has closed: the dock is going, so is this
+                    return
             time.sleep(self.metrics_s)
 
     def _metrics_hand(self, body: dict | None, err: str | None = None) -> None:
@@ -1241,11 +1244,13 @@ def main(argv=None) -> int:
         dev.open()
         return dev
 
+    from ctxswitch.client.hubclient import HubClient
+    from ctxswitch.common.config import load
+    hub = HubClient(load())                                   # one client for every poll: its connection is reused
+
     def fetch_metrics() -> dict:
         # the strip's CPU/GPU page, asked of the hub every METRICS_S — an older hub has no such route
-        from ctxswitch.client.hubclient import HubClient
-        from ctxswitch.common.config import load
-        return HubClient(load()).metrics()
+        return hub.metrics()
 
     app = DockApp(device=None, board=board, log=log, no_device=a.no_device,
                   open_device=None if a.no_device else open_device, fetch_metrics=fetch_metrics)

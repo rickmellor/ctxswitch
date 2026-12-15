@@ -735,7 +735,7 @@ async def test_loss_then_return_reinits_and_repaints():
         every = sorted(top_slots() + bottom_slots() + [slot for _box, slot in dock.strip_boxes()])
         assert app.device is gone and gone.flushes == 1 and sorted(gone.images) == every, gone.log
         gone.fail_after = 0                              # …then the handle dies under the next thing that writes to it
-        app.press(0x01)                                 # a top-row key: it swaps its row in and repaints first, so the
+        app.press(0x71, pressed=False)                  # a knob-4 turn: it lights the glow and repaints first, so the
         assert app.device is None and gone.closed       # repaint is the write that finds the handle gone
         app._take_device(dev)                           # what the poll does when one turns up
         assert app.device is dev and not dev.closed
