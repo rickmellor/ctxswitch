@@ -834,7 +834,7 @@ def net_tree(tmp_path, rows, devices=()):
     body += "".join(f"{n}:{_cells(rx, tx)}\n" for n, rx, tx in rows)
     w(proc, "net/dev", body)
     for n in devices:
-        w(sys, f"class/net/{n}/device", "")
+        (sys / "class" / "net" / n / "device").mkdir(parents=True)      # sysfs: a link to the device's directory
     return proc, sys
 
 
@@ -867,6 +867,7 @@ def test_a_counter_that_went_down_and_an_interface_set_that_changed_both_say_not
     assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0"]}   # reset: no interval at all
     assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0"]}   # ... and none of the same instant
     clk.t = 4.0                                             # a second interface appeared: the two sums differ
+    (sys / "class" / "net" / "wlan0" / "device").mkdir(parents=True)      # a NIC, as eth0 is
     dev.write_text(dev.read_text().replace(_cells(500_000, 2_000_000), _cells(501_000, 2_000_500))
                    + "wlan0:" + _cells(3_000_000, 4_000_000) + "\n")
     assert s.sample() == {"rx_bps": None, "tx_bps": None, "ifaces": ["eth0", "wlan0"]}
