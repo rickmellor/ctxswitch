@@ -53,7 +53,10 @@ class FakeClient:
     def sessions(self, host=None, live_only=False):
         return {"sessions": [dict(x) for x in self.rows], "change": 1}
 
-    def session(self, key, turns=50):
+    def cached_session(self, key, turns=50):          # the board's memory-first card: nothing remembered here
+        return None
+
+    def session(self, key, turns=50, fresh=False):
         s = self.detail.get(key)
         if s is None:
             s = next((dict(x) for x in self.rows if x["key"] == key), None)

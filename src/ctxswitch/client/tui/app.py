@@ -1996,11 +1996,12 @@ class CtxApp(App):
             self.load_detail(); return
         if s.get("key") != self.selected:               # a slow load for a row you've moved off
             return
-        if from_memory:                                 # the instant paint: memory's card, not the hub's
-            self.detail = s
-            row = self._selected_session() or {}
-            if misplaced_mark(s) != misplaced_mark(row):    # its rows resolved (or appeared) since the list refreshed:
-                self.render_table()                         # the row's ↯ has to catch up with what the card says
+        # memory's instant card and the hub's body alike are what the card now holds: the row's ↯, the reply target
+        # and the rest read self.detail, so the hub's answer must replace the first paint, not leave it standing
+        self.detail = s
+        row = self._selected_session() or {}
+        if misplaced_mark(s) != misplaced_mark(row):    # its rows resolved (or appeared) since the list refreshed:
+            self.render_table()                         # the row's ↯ has to catch up with what the card says
         t = self._header(s, kids, syncing)
         t += self._detail_body(s, kids)
         w.update(t)
