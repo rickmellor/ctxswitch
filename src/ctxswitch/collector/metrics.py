@@ -13,7 +13,8 @@ re-indexed 0..n-1, so #0..#7 on the board read like btop's.
 A value that can't be read is null, never a guess: a panel showing 0 °C or 0 % for a sensor it couldn't open is
 worse than one showing nothing. A host with no GPUs sends ``"gpus": []``.
 
-An LLM host adds ``"llm"``: every vLLM seat named in ``[collector.llm_seats]`` is scraped at the same pace, and its
+An LLM host adds ``"llm"``: every vLLM or llama.cpp seat named in ``[collector.llm_seats]`` is scraped at the same
+pace, and its
 counters are read the way ``/proc/stat`` is — as the delta since the last scrape, so a seat's first sample says
 nothing. Each interval is then classed: **active** (a request running at either end, or tokens generated) counts
 toward the duty cycle, and **steady** (requests running at both ends *and* tokens generated) toward min/avg/max, so
@@ -447,13 +448,21 @@ def nvidia_gpus(run: Callable[..., Any] = subprocess.run) -> list[dict[str, Any]
 # What a vLLM seat says that this panel wants: a seat may publish several label sets (one engine and model each),
 # so each name is the SUM over them. vLLM prefixes its own metrics with "vllm:", which is dropped before matching.
 VLLM_KEYS = ("generation_tokens_total", "num_requests_running", "num_requests_waiting")
+# A llama.cpp server started with ``--metrics`` says the same three things under its own namespace, so each name is
+# mapped onto the vLLM one it means and every caller below reads the two alike. Any other llamacpp: metric (prompt
+# tokens, n_decode, the timings) is a name this panel doesn't want, so it is ignored like vLLM's extras are.
+LLAMACPP_PREFIX = "llamacpp:"
+LLAMACPP_KEYS = {"tokens_predicted_total": "generation_tokens_total",
+                 "requests_processing": "num_requests_running",
+                 "requests_deferred": "num_requests_waiting"}
 _VLLM_LINE = re.compile(r"^([A-Za-z_:][\w:]*)(\{[^}]*\})?\s+(\S+)")
 
 
 def parse_vllm(text: str) -> dict[str, float]:
-    """Prometheus text -> {name: value}, summing a name's label sets and keeping only VLLM_KEYS. Comments and blank
-    lines are skipped, an unparseable value drops that line, and a name that isn't there isn't in the result — which
-    is how a seat that answers with something else entirely reads as down."""
+    """Prometheus text -> {name: value}, summing a name's label sets and keeping only VLLM_KEYS, whether the seat
+    speaks vLLM's names or llama.cpp's (mapped onto vLLM's, so nothing downstream knows the difference). Comments and
+    blank lines are skipped, an unparseable value drops that line, and a name that isn't there isn't in the result —
+    which is how a seat that answers with something else entirely reads as down."""
     out: dict[str, float] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -463,7 +472,10 @@ def parse_vllm(text: str) -> dict[str, float]:
         if m is None:
             continue
         name = m.group(1)
-        name = name[len("vllm:"):] if name.startswith("vllm:") else name
+        if name.startswith("vllm:"):
+            name = name[len("vllm:"):]
+        elif name.startswith(LLAMACPP_PREFIX):
+            name = LLAMACPP_KEYS.get(name[len(LLAMACPP_PREFIX):], "")
         if name not in VLLM_KEYS:
             continue
         try:
@@ -528,7 +540,7 @@ class LlmSampler:
             try:
                 cur = parse_vllm(self.fetch(url))
                 gen = cur["generation_tokens_total"]
-            except Exception:                # noqa: BLE001 - down, dead, or not a vLLM at all: this sample says nothing
+            except Exception:   # noqa: BLE001 - down, dead, or not a vLLM or llama.cpp seat at all: says nothing
                 self._prev.pop(name, None)   # ... and the next good one starts fresh, with tok_s null
                 self._prune(win, now)        # the window keeps aging while the seat is away
                 rows.append({"name": name, "up": False, "tok_s": None, "running": None, "waiting": None,

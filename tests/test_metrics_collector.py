@@ -896,3 +896,41 @@ def test_wsl_s_loopback0_is_skipped_even_with_a_device_entry(tmp_path):
     """WSL puts loopback0 on the VM bus, so it has a device/ entry just as eth0 does: the skip names still hold."""
     proc, sys = net_tree(tmp_path, [("eth0", 1, 1), ("loopback0", 1, 1)], devices=("eth0", "loopback0"))
     assert M.NetSampler(proc, sys, _Clock()).sample()["ifaces"] == ["eth0"]
+
+
+def ltext(gen=1234.0, processing=1.0, deferred=0.0, extra=("llamacpp:prompt_tokens_total 900",
+                                                            "llamacpp:n_decode_total 40")):
+    """A llama.cpp server's ``/metrics`` (``llama-server --metrics``): the same Prometheus shape under its own
+    namespace, with no labels at all, plus the metrics this panel doesn't read."""
+    lines = [
+        "# HELP llamacpp:tokens_predicted_total Total number of tokens predicted.",
+        "# TYPE llamacpp:tokens_predicted_total counter",
+        f"llamacpp:tokens_predicted_total {gen}",
+        "# HELP llamacpp:requests_processing Number of requests currently processing.",
+        "# TYPE llamacpp:requests_processing gauge",
+        f"llamacpp:requests_processing {processing}",
+        "# HELP llamacpp:requests_deferred Number of requests deferred.",
+        "# TYPE llamacpp:requests_deferred gauge",
+        f"llamacpp:requests_deferred {deferred}",
+    ]
+    return "\n".join(lines + list(extra)) + "\n"
+
+
+def test_a_llama_cpp_seat_s_names_are_mapped_onto_the_vllm_ones_they_mean():
+    """A llama-server with --metrics says the same three things under llamacpp:; every other llamacpp: name stays out,
+    so the seat reads exactly like the vLLM seat above."""
+    assert M.parse_vllm(ltext()) == {"generation_tokens_total": 1234.0, "num_requests_running": 1.0,
+                                     "num_requests_waiting": 0.0}
+
+
+def test_a_llama_cpp_seat_is_up_with_a_rate_from_its_counter_delta():
+    """The seat's first sample still says nothing for tok/s; the second is the counter's delta over the interval."""
+    clk = _Clock()
+    url = "http://127.0.0.1:8080/metrics"
+    s = _sampler({"llama": url}, clk, {url: [ltext(gen=1234.0, processing=1.0),
+                                             ltext(gen=1434.0, processing=1.0)]})
+    assert s.sample()["seats"][0]["tok_s"] is None        # one scrape of a counter says nothing
+    clk.t = 2.0
+    (seat,) = s.sample()["seats"]
+    assert seat["up"] is True and seat["tok_s"] == 100.0
+    assert seat["running"] == 1 and seat["waiting"] == 0
