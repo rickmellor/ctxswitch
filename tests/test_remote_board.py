@@ -41,6 +41,11 @@ def _sess(key, *, status="ended", ended=True, ago=180, title="ctx switch", cwd=f
     return {**s, **kw}
 
 
+def _pane(key: str, id: str = "%9") -> tmux.Pane:
+    """A pane of this host's tmux tagged with ``key`` — the window that shows a session started from here."""
+    return tmux.Pane(id, "@7", tmux.REMOTE_SESSION, 0, 4000, key, tmux.REMOTE_SESSION, "agent")
+
+
 class FakeClient:
     """The board's hub as these tests need it: the rows it hands out, and nothing else."""
 
@@ -395,9 +400,11 @@ def test_the_remote_script_finds_ctx_over_there_not_by_this_hosts_path():
     assert "shell --id X1" in script
 
 
-async def test_a_board_on_this_host_also_lists_what_it_runs_on_other_hosts(monkeypatch):
-    """Filtered to this host, the board still shows a remote session in that host's ctx tmux (started from here),
-    with its host on the row; another tmux over there stays under that host's own filter."""
+async def test_a_board_on_this_host_also_lists_the_other_host_sessions_it_shows_here(monkeypatch):
+    """Filtered to this host, the board still shows the remote session whose view window this tmux holds (see
+    _remote_view / new_remote_agent), with its host on the row. A session running only over there — whatever tmux
+    session it lives in, including that host's own "ctx", which every host's board starts its sessions in — stays
+    under that host's filter, or "h devbox" would list the whole fleet."""
     here = _sess("laptop/claude/a1", status="busy", ended=False)
     ours = _sess("gpu-host/shell/s1", status="idle", ended=False, tmux_at="ctx:@0.%0")
     theirs = _sess("gpu-host/claude/c1", status="idle", ended=False, tmux_at="work:@2.%5")
@@ -405,7 +412,8 @@ async def test_a_board_on_this_host_also_lists_what_it_runs_on_other_hosts(monke
     sessions = app.client.sessions
     monkeypatch.setattr(app.client, "sessions", lambda host=None, live_only=False: (
         {"sessions": [here], "change": 1} if host == "laptop" else sessions(host, live_only)))
-    monkeypatch.setattr(tui.tmux, "panes", lambda: [])
+    # this host's tmux: a window for the session started from here, and none for the one started over there
+    monkeypatch.setattr(tui.tmux, "panes", lambda *a, **k: [_pane(ours["key"]), _pane(here["key"])])
     app.host_filter = "laptop"
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause(1)
@@ -414,3 +422,17 @@ async def test_a_board_on_this_host_also_lists_what_it_runs_on_other_hosts(monke
         t = app.query_one("#table")
         labels = [t.get_row_at(i)[4].plain for i in range(t.row_count)]
         assert any("sh·gpu-host" in lb for lb in labels) and not any("·laptop" in lb for lb in labels)
+
+
+async def test_a_remote_session_with_no_window_here_stays_under_its_own_host(monkeypatch):
+    """The same rows with nothing of theirs in this tmux: this host's filter lists this host alone."""
+    here = _sess("laptop/claude/a1", status="busy", ended=False)
+    ours = _sess("gpu-host/shell/s1", status="idle", ended=False, tmux_at="ctx:@0.%0")
+    app = _board(monkeypatch, [here, ours], hosts=["laptop", "gpu-host"], ssh={"gpu-host": "me@gpu-host"})
+    sessions = app.client.sessions
+    monkeypatch.setattr(app.client, "sessions", lambda host=None, live_only=False: (
+        {"sessions": [here], "change": 1} if host == "laptop" else sessions(host, live_only)))
+    app.host_filter = "laptop"                          # the fixture's panes() is []: no window of theirs here
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(1)
+        assert {s["key"] for s in app.sessions} == {"laptop/claude/a1"}

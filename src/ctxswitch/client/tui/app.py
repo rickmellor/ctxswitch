@@ -1458,9 +1458,9 @@ class CtxApp(App):
         self._looked, self._looked_posted = set(looked), {k: v for k, v in self._looked_posted.items() if k in looked}
 
     def driven_from_here(self, have: list[dict]) -> list[dict]:
-        """With the board on this host: the live sessions on other hosts that are run from here too — in that host's
-        ctx tmux (what n/s and resume start there), or with a window in this tmux. Other tmux sessions over there
-        stay under that host's own filter."""
+        """With the board on this host: the live sessions on other hosts that have a window in THIS host's tmux — which
+        is what starting one from here opens (new_remote_agent) and closes when it ends. Every host's own board starts
+        its sessions in its own ctx tmux, so that alone says nothing about being driven from here."""
         try:
             others = self.client.sessions(None, live_only=True)["sessions"]
             mine = {p.key for p in tmux.panes() if p.key}
@@ -1468,7 +1468,7 @@ class CtxApp(App):
             return []
         seen = {s["key"] for s in have}
         return [s for s in others if s["key"] not in seen and s.get("host_id") != self.this_host
-                and ((s.get("tmux_at") or "").split(":", 1)[0] == tmux.REMOTE_SESSION or s["key"] in mine)]
+                and s["key"] in mine]
 
     def today_spend(self) -> dict | None:
         """What has gone since midnight here, for the header. A hub without /v1/spend (or a SAINT that's down) just
